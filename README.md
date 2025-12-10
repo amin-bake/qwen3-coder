@@ -1,71 +1,83 @@
-# qwen3-coder README
+# Qwen3 Coder Assistant
 
-This is the README for your extension "qwen3-coder". After writing up a brief description, we recommend including the following sections.
+An AI-powered coding assistant for Visual Studio Code using the Qwen3-Coder model. This extension provides a production-grade chat interface and intelligent code assistance similar to GitHub Copilot, helping you write better code faster.
 
 ## Features
 
-Describe specific features of your extension including screenshots of your extension in action. Image paths are relative to this README file.
+### 🎯 Interactive Chat Interface
 
-For example if there is an image subfolder under your extension project workspace:
+- **Real-time Chat Panel**: Copilot-style chat interface in the sidebar
+- **Context-Aware Conversations**: Automatically includes code context from your active editor
+- **File Attachments**: Attach files to provide additional context
+- **Code Block Actions**: Copy or apply code snippets directly from responses
+- **Persistent History**: Conversations are saved across sessions
+- **Smart Suggestions**: Quick-start suggestions for common tasks
 
-\!\[feature X\]\(images/feature-x.png\)
+### 💡 AI-Powered Code Assistance
 
-> Tip: Many popular extensions utilize animations. This is an excellent way to show off your extension! We recommend short, focused animations that are easy to follow.
+- **Ask Questions**: Get instant answers to your coding questions
+- **Inline Suggestions**: Receive contextual code suggestions as you type
+- **Code Explanations**: Understand complex code with detailed explanations
+- **Code Fixes**: Automatically fix bugs and improve code quality
+- **Code Generation**: Generate code snippets from natural language descriptions
+- **Workspace Search**: Search your workspace with natural language queries
+- **Terminal Commands**: Get help with terminal commands and execute them safely
+
+### ⚡ Production-Grade Features
+
+- **Response Caching**: Improved performance with intelligent caching
+- **Rate Limiting**: Built-in rate limiting to prevent API overuse
+- **Error Handling**: Robust error handling with helpful messages
+- **Streaming Responses**: Real-time response streaming for better UX
+- **Multi-file Context**: Include multiple files for comprehensive analysis
 
 ## Requirements
 
-If you have any requirements or dependencies, add a section describing those and how to install and configure them.
+- Visual Studio Code version 1.106.1 or higher
+- An API key for Qwen3 model access (configure in settings)
 
 ## Extension Settings
 
-Include if your extension adds any VS Code settings through the `contributes.configuration` extension point.
-
-For example:
-
 This extension contributes the following settings:
 
-* `myExtension.enable`: Enable/disable this extension.
-* `myExtension.thing`: Set to `blah` to do something.
+- `qwen3.apiKey`: Your Qwen3 API key for authentication
+- `qwen3.model`: Qwen3 model to use (default: qwen/qwen3-coder:free)
+- `qwen3.temperature`: Temperature for model responses (0-2, higher = more creative)
+- `qwen3.maxTokens`: Maximum tokens in response (100-4096)
+- `qwen3.contextWindow`: Number of files to include in multi-file context
+- `qwen3.enableLogging`: Enable detailed logging for debugging
+- `qwen3.rateLimitDelay`: Delay between API calls in milliseconds
+- `qwen3.cacheEnabled`: Enable response caching for improved performance
+- `qwen3.cacheTTL`: Cache time-to-live in seconds
 
-## Known Issues
+## Keyboard Shortcuts
 
-Calling out known issues can help limit users opening duplicate issues against your extension.
+- `Ctrl+Shift+Q` (Mac: `Cmd+Shift+Q`): Open Chat Panel
+- `Ctrl+Shift+A` (Mac: `Cmd+Shift+A`): Ask Qwen3 a Question
+- `Ctrl+Shift+I` (Mac: `Cmd+Shift+I`): Get Inline Suggestion
+- `Ctrl+Shift+E` (Mac: `Cmd+Shift+E`): Explain Selected Code
+
+## Getting Started
+
+1. **Install the extension** from the VS Code Marketplace
+2. **Get an API key**:
+   - Visit [OpenRouter](https://openrouter.ai/) and create an account
+   - Generate an API key for Qwen3 access
+3. **Configure the extension**:
+   - Open VS Code Settings (`Ctrl+,`)
+   - Search for "qwen3"
+   - Enter your API key in `Qwen3: Api Key`
+4. **Open the chat panel**:
+   - Click the Qwen3 icon in the Activity Bar (sidebar)
+   - Or press `Ctrl+Shift+Q` (Mac: `Cmd+Shift+Q`)
+5. **Start coding with AI assistance**:
+   - Type your questions in the chat
+   - Select code and use context menu options
+   - Attach files for multi-file context
+   - Apply code suggestions with one click
 
 ## Release Notes
 
-Users appreciate release notes as you update your extension.
+### 0.1.0
 
-### 1.0.0
-
-Initial release of ...
-
-### 1.0.1
-
-Fixed issue #.
-
-### 1.1.0
-
-Added features X, Y, and Z.
-
----
-
-## Following extension guidelines
-
-Ensure that you've read through the extensions guidelines and follow the best practices for creating your extension.
-
-* [Extension Guidelines](https://code.visualstudio.com/api/references/extension-guidelines)
-
-## Working with Markdown
-
-You can author your README using Visual Studio Code. Here are some useful editor keyboard shortcuts:
-
-* Split the editor (`Cmd+\` on macOS or `Ctrl+\` on Windows and Linux).
-* Toggle preview (`Shift+Cmd+V` on macOS or `Shift+Ctrl+V` on Windows and Linux).
-* Press `Ctrl+Space` (Windows, Linux, macOS) to see a list of Markdown snippets.
-
-## For more information
-
-* [Visual Studio Code's Markdown Support](http://code.visualstudio.com/docs/languages/markdown)
-* [Markdown Syntax Reference](https://help.github.com/articles/markdown-basics/)
-
-**Enjoy!**
+Initial release of Qwen3 Coder Assistant with core features including code suggestions, explanations, fixes, and generation capabilities.

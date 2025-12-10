@@ -36,7 +36,11 @@ async function main() {
 		platform: 'node',
 		outfile: 'dist/extension.js',
 		external: ['vscode'],
-		logLevel: 'silent',
+		logLevel: 'info',
+		define: {
+			'process.env.NODE_ENV': JSON.stringify(production ? "production" : "development"),
+		},
+		treeShaking: true,
 		plugins: [
 			/* add to the end of plugins array */
 			esbuildProblemMatcherPlugin,
