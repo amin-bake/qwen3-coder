@@ -1,0 +1,79 @@
+{
+  "name": "qwen3-coder",
+  "displayName": "qwen3-coder-extension",
+  "description": "AI-powered coding assistant using Qwen3-Coder",
+  "version": "0.0.1",
+  "engines": {
+    "vscode": "^1.106.1"
+  },
+  "categories": [
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "qwen3-coder.startAssistant",
+        "title": "Start Qwen3 Assistant"
+      },
+      {
+        "command": "qwen3-coder.askQuestion",
+        "title": "Ask Qwen3 Coder a Question"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "qwen3-cline.askQuestion",
+        "key": "ctrl+shift+a",
+        "mac": "cmd+shift+a"
+      }
+    ],
+    "configuration": {
+      "title": "Qwen3 Coder Assistant",
+      "properties": {
+        "qwen3.apiKey": {
+          "type": "string",
+          "default": "",
+          "description": "Your Qwen3 API key for authentication."
+        },
+        "qwen3.model": {
+          "type": "string",
+          "default": "qwen/qwen3-coder:free",
+          "enum": [
+            "qwen/qwen3-coder:free"
+          ],
+          "description": "Qwen3 model to use for code generation."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run package",
+    "compile": "npm run check-types && npm run lint && node esbuild.js",
+    "watch": "npm-run-all -p watch:*",
+    "watch:esbuild": "node esbuild.js --watch",
+    "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
+    "package": "npm run check-types && npm run lint && node esbuild.js --production",
+    "compile-tests": "tsc -p . --outDir out",
+    "watch-tests": "tsc -p . -w --outDir out",
+    "pretest": "npm run compile-tests && npm run compile && npm run lint",
+    "check-types": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "vscode-test"
+  },
+  "devDependencies": {
+    "@types/mocha": "^10.0.10",
+    "@types/node": "22.x",
+    "@types/vscode": "^1.106.1",
+    "@vscode/test-cli": "^0.0.12",
+    "@vscode/test-electron": "^2.5.2",
+    "esbuild": "^0.27.1",
+    "eslint": "^9.39.1",
+    "npm-run-all": "^4.1.5",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.48.1"
+  },
+  "dependencies": {
+    "axios": "^1.13.2"
+  }
+}
