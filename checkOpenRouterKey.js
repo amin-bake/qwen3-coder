@@ -1,7 +1,8 @@
 const https = require("https");
+import dotenv from "dotenv";
+dotenv.config();
 
-const apiKey =
-  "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";
+const apiKey = process.env.OPENROUTER_API_KEY;
 const options = {
   hostname: "openrouter.ai",
   path: "/api/v1/key",
