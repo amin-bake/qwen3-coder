@@ -1,13 +1,14 @@
 import * as vscode from "vscode";
 import * as path from "path";
+import * as crypto from "crypto";
 
 export interface ChatMessage {
   id: string;
-  role: "user" | "assistant" | "system";
+  role: "user" | "assistant";
   content: string;
   timestamp: number;
   codeBlocks?: CodeBlock[];
-  attachedFiles?: string[];
+  attachedFiles?: { path: string; name: string }[];
 }
 
 export interface CodeBlock {
@@ -22,18 +23,61 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = "qwen3-coder.chatView";
   private _view?: vscode.WebviewView;
   private _messages: ChatMessage[] = [];
-  private _extensionUri: vscode.Uri;
   private _disposables: vscode.Disposable[] = [];
+  private _workspaceKey: string = "";
+  private _isProcessing = false;
+  private _lastVisibleState: boolean = false;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly onMessageCallback: (
       message: string,
-      attachedFiles?: string[]
+      attachedFiles?: { path: string; name: string }[]
     ) => Promise<string>
   ) {
-    this._extensionUri = context.extensionUri;
+    this.updateWorkspaceKey();
+    this.setupEventListeners();
+  }
+
+  private setupEventListeners() {
+    // Workspace change handler
+    this._disposables.push(
+      vscode.workspace.onDidChangeWorkspaceFolders(() =>
+        this.updateWorkspaceKey()
+      )
+    );
+
+    // Visibility change handler - CRITICAL FOR PERSISTENCE
+    this._disposables.push(
+      vscode.window.onDidChangeActiveColorTheme(() => {
+        if (this._view?.visible) {
+          this.updateWebview();
+        }
+      })
+    );
+  }
+
+  private updateWorkspaceKey() {
+    const newKey = this.getWorkspaceKey();
+    if (newKey === this._workspaceKey) {
+      return;
+    }
+
+    this._workspaceKey = newKey;
+    console.log(`Workspace key updated to: ${this._workspaceKey}`);
     this.loadConversationHistory();
+    this.updateWebview();
+  }
+
+  private getWorkspaceKey(): string {
+    const folders = vscode.workspace.workspaceFolders;
+    if (!folders?.length) {
+      return "global-workspace";
+    }
+
+    const hash = crypto.createHash("sha256");
+    hash.update(folders[0].uri.fsPath);
+    return `ws-${hash.digest("hex").substring(0, 12)}`;
   }
 
   public resolveWebviewView(
@@ -42,248 +86,314 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
     _token: vscode.CancellationToken
   ) {
     this._view = webviewView;
+    this._lastVisibleState = webviewView.visible;
 
     webviewView.webview.options = {
       enableScripts: true,
-      localResourceRoots: [this._extensionUri],
+      localResourceRoots: [this.context.extensionUri],
+      enableCommandUris: false,
     };
 
     webviewView.webview.html = this.getHtmlForWebview(webviewView.webview);
 
-    // Handle messages from the webview
-    webviewView.webview.onDidReceiveMessage(
-      async (data) => {
-        switch (data.type) {
-          case "sendMessage":
-            await this.handleUserMessage(
-              data.message,
-              data.attachedFiles || []
-            );
-            break;
-          case "clearHistory":
-            await this.clearHistory();
-            break;
-          case "applyCode":
-            await this.applyCode(data.code, data.fileName, data.language);
-            break;
-          case "copyCode":
-            await vscode.env.clipboard.writeText(data.code);
-            vscode.window.showInformationMessage("Code copied to clipboard");
-            break;
-          case "attachFile":
-            await this.attachCurrentFile();
-            break;
-          case "regenerate":
-            await this.regenerateLastResponse();
-            break;
+    // Handle visibility changes - CRITICAL FOR PERSISTENCE
+    this._disposables.push(
+      webviewView.onDidChangeVisibility(() => {
+        if (webviewView.visible && !this._lastVisibleState) {
+          console.log("Chat panel became visible - restoring state");
+          this.updateWorkspaceKey(); // Re-check workspace
+          this.loadConversationHistory(); // Reload history
+          this.updateWebview(); // Refresh UI
         }
-      },
+        this._lastVisibleState = webviewView.visible;
+      })
+    );
+
+    // Handle messages from webview
+    webviewView.webview.onDidReceiveMessage(
+      this.handleWebviewMessage.bind(this),
       undefined,
       this._disposables
     );
+  }
 
-    // Send initial messages
-    this.updateWebview();
+  private async handleWebviewMessage(message: any) {
+    console.log("Webview message received:", message.type);
+
+    switch (message.type) {
+      case "initialized":
+        console.log("Webview initialized - sending full state");
+        this.loadConversationHistory();
+        this.updateWebview();
+        break;
+      case "sendMessage":
+        if (this._isProcessing) {
+          console.log("Ignoring send message - already processing");
+          return;
+        }
+        await this.handleUserMessage(
+          message.message,
+          message.attachedFiles,
+          message.id
+        );
+        break;
+      case "clearHistory":
+        await this.clearHistory();
+        break;
+      case "applyCode":
+        await this.applyCode(message.code, message.fileName, message.language);
+        break;
+      case "copyCode":
+        await vscode.env.clipboard.writeText(message.code);
+        vscode.window.showInformationMessage("Copied to clipboard");
+        break;
+      case "attachFile":
+        await this.attachCurrentFile();
+        break;
+      case "regenerate":
+        await this.regenerateLastResponse();
+        break;
+    }
   }
 
   private async handleUserMessage(
-    message: string,
-    attachedFiles: string[] = []
+    content: string,
+    attachedFiles: { path: string; name: string }[] = [],
+    id?: string
   ) {
+    if (!content.trim()) {
+      return;
+    }
+
+    this._isProcessing = true;
     const userMessage: ChatMessage = {
-      id: this.generateId(),
+      id: id || crypto.randomUUID(),
       role: "user",
-      content: message,
+      content: content.trim(),
       timestamp: Date.now(),
       attachedFiles,
     };
 
     this._messages.push(userMessage);
-    this.updateWebview();
     this.saveConversationHistory();
-
-    // Show typing indicator
-    this.sendToWebview({
-      type: "typing",
-      isTyping: true,
-    });
+    this.sendToWebview({ type: "messageAdded", message: userMessage });
+    console.log("User message added:", userMessage.id);
 
     try {
-      // Get response from AI
-      const response = await this.onMessageCallback(message, attachedFiles);
+      this.sendToWebview({ type: "typing", isTyping: true });
 
-      // Parse code blocks from response
-      const codeBlocks = this.extractCodeBlocks(response);
+      const response = await this.onMessageCallback(
+        userMessage.content,
+        userMessage.attachedFiles
+      );
 
       const assistantMessage: ChatMessage = {
-        id: this.generateId(),
+        id: crypto.randomUUID(),
         role: "assistant",
         content: response,
         timestamp: Date.now(),
-        codeBlocks,
+        codeBlocks: this.extractCodeBlocks(response),
       };
 
       this._messages.push(assistantMessage);
-      this.updateWebview();
       this.saveConversationHistory();
+      this.sendToWebview({ type: "messageAdded", message: assistantMessage });
+      console.log("Assistant message added:", assistantMessage.id);
     } catch (error) {
       const errorMessage: ChatMessage = {
-        id: this.generateId(),
+        id: crypto.randomUUID(),
         role: "assistant",
-        content: `Error: ${
-          error instanceof Error ? error.message : "Unknown error occurred"
+        content: `⚠️ Error: ${
+          error instanceof Error ? error.message : "Unknown error"
         }`,
         timestamp: Date.now(),
       };
       this._messages.push(errorMessage);
-      this.updateWebview();
+      this.sendToWebview({ type: "messageAdded", message: errorMessage });
+      console.error("Error handling message:", error);
     } finally {
-      this.sendToWebview({
-        type: "typing",
-        isTyping: false,
-      });
+      this._isProcessing = false;
+      this.sendToWebview({ type: "typing", isTyping: false });
     }
   }
 
   private extractCodeBlocks(content: string): CodeBlock[] {
-    const codeBlockRegex = /```(\w+)?\n([\s\S]*?)```/g;
+    const codeBlockRegex = /```(\w+)?\n([\s\S]+?)```/g;
     const blocks: CodeBlock[] = [];
     let match;
 
     while ((match = codeBlockRegex.exec(content)) !== null) {
       blocks.push({
-        language: match[1] || "plaintext",
+        language: match[1]?.trim() || "plaintext",
         code: match[2].trim(),
       });
     }
-
     return blocks;
   }
 
   private async applyCode(code: string, fileName?: string, language?: string) {
-    const editor = vscode.window.activeTextEditor;
+    try {
+      if (fileName) {
+        const workspaceFolders = vscode.workspace.workspaceFolders;
+        if (!workspaceFolders?.length) {
+          throw new Error("No workspace open");
+        }
 
-    if (!editor) {
-      // Create new file
-      const doc = await vscode.workspace.openTextDocument({
-        content: code,
-        language: language || "plaintext",
-      });
-      await vscode.window.showTextDocument(doc);
-      vscode.window.showInformationMessage("Code applied to new file");
-    } else {
-      // Insert at cursor position
-      const position = editor.selection.active;
+        const uri = vscode.Uri.joinPath(workspaceFolders[0].uri, fileName);
+        const encoder = new TextEncoder();
+        await vscode.workspace.fs.writeFile(uri, encoder.encode(code));
+
+        const doc = await vscode.workspace.openTextDocument(uri);
+        await vscode.window.showTextDocument(doc);
+        vscode.window.showInformationMessage(`Created ${fileName}`);
+        return;
+      }
+
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) {
+        throw new Error("No active editor");
+      }
+
       await editor.edit((editBuilder) => {
-        editBuilder.insert(position, code);
+        editBuilder.insert(editor.selection.active, code);
       });
       vscode.window.showInformationMessage("Code inserted at cursor");
+    } catch (error) {
+      vscode.window.showErrorMessage(
+        `Failed to apply code: ${
+          error instanceof Error ? error.message : "Unknown error"
+        }`
+      );
     }
   }
 
   private async attachCurrentFile() {
     const editor = vscode.window.activeTextEditor;
-    if (editor) {
-      const filePath = editor.document.uri.fsPath;
-      this.sendToWebview({
-        type: "fileAttached",
-        filePath: filePath,
-        fileName: path.basename(filePath),
-      });
+    if (!editor) {
+      vscode.window.showWarningMessage("No active file to attach");
+      return;
     }
+
+    const doc = editor.document;
+    if (doc.isUntitled) {
+      vscode.window.showWarningMessage("Cannot attach unsaved files");
+      return;
+    }
+
+    this.sendToWebview({
+      type: "fileAttached",
+      filePath: doc.uri.fsPath,
+      fileName: path.basename(doc.uri.fsPath),
+    });
   }
 
   private async regenerateLastResponse() {
-    // Find last user message
-    const lastUserMessageIndex = this._messages
-      .map((m, i) => ({ m, i }))
-      .reverse()
-      .find((item) => item.m.role === "user")?.i;
-
-    if (lastUserMessageIndex !== undefined) {
-      // Remove messages after last user message
-      this._messages = this._messages.slice(0, lastUserMessageIndex + 1);
-      const lastMessage = this._messages[lastUserMessageIndex];
-      this._messages.pop(); // Remove the user message temporarily
-
-      // Re-add and process
-      await this.handleUserMessage(
-        lastMessage.content,
-        lastMessage.attachedFiles
-      );
+    if (this._isProcessing) {
+      return;
     }
+
+    const userMessages = this._messages.filter((m) => m.role === "user");
+    if (userMessages.length === 0) {
+      return;
+    }
+
+    const lastUserMessage = userMessages[userMessages.length - 1];
+    this._messages = this._messages.slice(
+      0,
+      this._messages.findIndex((m) => m.id === lastUserMessage.id) + 1
+    );
+
+    this.saveConversationHistory();
+    this.updateWebview();
+    await this.handleUserMessage(
+      lastUserMessage.content,
+      lastUserMessage.attachedFiles
+    );
   }
 
   private async clearHistory() {
     this._messages = [];
-    await this.context.globalState.update("qwen3.chatHistory", []);
-    this.updateWebview();
-    vscode.window.showInformationMessage("Chat history cleared");
-  }
-
-  private updateWebview() {
-    if (this._view) {
-      this.sendToWebview({
-        type: "updateMessages",
-        messages: this._messages,
-      });
-    }
-  }
-
-  private sendToWebview(data: any) {
-    if (this._view) {
-      this._view.webview.postMessage(data);
-    }
+    await this.context.globalState.update(
+      `qwen3-history-${this._workspaceKey}`,
+      []
+    );
+    this.sendToWebview({ type: "clearHistory" });
+    vscode.window.showInformationMessage(
+      "Chat history cleared for this workspace"
+    );
   }
 
   private loadConversationHistory() {
-    const history = this.context.globalState.get<ChatMessage[]>(
-      "qwen3.chatHistory",
-      []
+    const storageKey = `qwen3-history-${this._workspaceKey}`;
+    const history = this.context.globalState.get<ChatMessage[]>(storageKey, []);
+    this._messages = history.slice(-100); // Keep last 100 messages
+    console.log(
+      `Loaded ${this._messages.length} messages for workspace: ${this._workspaceKey}`
     );
-    this._messages = history;
   }
 
   private saveConversationHistory() {
-    // Keep only last 50 messages to avoid storage bloat
-    const messagesToSave = this._messages.slice(-50);
-    this.context.globalState.update("qwen3.chatHistory", messagesToSave);
+    const storageKey = `qwen3-history-${this._workspaceKey}`;
+    this.context.globalState.update(storageKey, this._messages.slice(-100));
+    console.log(
+      `Saved ${this._messages.length} messages for workspace: ${this._workspaceKey}`
+    );
   }
 
-  private generateId(): string {
-    return `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+  private updateWebview() {
+    if (!this._view?.webview) {
+      return;
+    }
+
+    console.log("Sending full state update to webview");
+    this.sendToWebview({
+      type: "fullStateUpdate",
+      messages: this._messages,
+      workspace: this._workspaceKey,
+      isProcessing: this._isProcessing,
+    });
   }
 
-  public addMessage(message: ChatMessage) {
-    this._messages.push(message);
-    this.updateWebview();
-    this.saveConversationHistory();
-  }
-
-  public dispose() {
-    while (this._disposables.length) {
-      const disposable = this._disposables.pop();
-      if (disposable) {
-        disposable.dispose();
-      }
+  private sendToWebview(message: any) {
+    if (this._view?.webview) {
+      this._view.webview.postMessage(message);
     }
   }
 
-  private getHtmlForWebview(webview: vscode.Webview): string {
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Qwen3 Chat</title>
-    <style>
-        * {
-            margin: 0;
-            padding: 0;
-            box-sizing: border-box;
-        }
+  public dispose() {
+    this._disposables.forEach((d) => d.dispose());
+    console.log("ChatPanelProvider disposed");
+  }
 
-        body {
+  private getHtmlForWebview(webview: vscode.Webview): string {
+    const nonce = crypto.randomBytes(16).toString("hex");
+    const cspSource = webview.cspSource;
+
+    return `
+    <!DOCTYPE html>
+      <html lang="en">
+      <head>
+        <meta charset="UTF-8">
+        <meta http-equiv="Content-Security-Policy" 
+              content="default-src 'none'; 
+                      script-src 'nonce-${nonce}'; 
+                      style-src 'nonce-${nonce}' 'unsafe-inline'; 
+                      img-src ${cspSource} https: data:; 
+                      font-src ${cspSource};">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Qwen3 Chat</title>
+        <style nonce="${nonce}">
+          :root {
+            --spacing-xs: 4px;
+            --spacing-sm: 8px;
+            --spacing-md: 16px;
+            --spacing-lg: 24px;
+            --border-radius: 6px;
+            --shadow-sm: 0 1px 3px rgba(0,0,0,0.1);
+          }
+          
+          * { margin: 0; padding: 0; box-sizing: border-box; }
+          body {
             font-family: var(--vscode-font-family);
             font-size: var(--vscode-font-size);
             color: var(--vscode-foreground);
@@ -291,627 +401,791 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
             height: 100vh;
             display: flex;
             flex-direction: column;
-        }
-
-        .header {
-            padding: 12px 16px;
+            overflow: hidden;
+          }
+          
+          .header {
+            padding: var(--spacing-sm) var(--spacing-md);
             border-bottom: 1px solid var(--vscode-panel-border);
             display: flex;
             justify-content: space-between;
             align-items: center;
             background-color: var(--vscode-sideBar-background);
-        }
-
-        .header h2 {
-            font-size: 14px;
-            font-weight: 600;
-            display: flex;
-            align-items: center;
-            gap: 8px;
-        }
-
-        .header-actions {
-            display: flex;
-            gap: 8px;
-        }
-
-        .icon-button {
-            background: none;
-            border: none;
-            color: var(--vscode-foreground);
-            cursor: pointer;
-            padding: 4px 8px;
-            border-radius: 4px;
-            font-size: 12px;
-            opacity: 0.8;
-            transition: all 0.2s;
-        }
-
-        .icon-button:hover {
-            background-color: var(--vscode-toolbar-hoverBackground);
-            opacity: 1;
-        }
-
-        .messages-container {
+            flex-shrink: 0;
+          }
+          
+          .messages-container {
             flex: 1;
             overflow-y: auto;
-            padding: 16px;
+            padding: var(--spacing-md);
             display: flex;
             flex-direction: column;
-            gap: 16px;
-        }
-
-        .message {
+            gap: var(--spacing-md);
+            scrollbar-width: thin;
+            scrollbar-color: var(--vscode-scrollbarSlider-background) transparent;
+          }
+          
+          .message {
             display: flex;
-            flex-direction: column;
-            gap: 8px;
-            animation: fadeIn 0.3s ease-in;
-        }
-
-        @keyframes fadeIn {
-            from { opacity: 0; transform: translateY(10px); }
+            gap: var(--spacing-sm);
+            animation: fadeIn 0.2s ease-out;
+          }
+          
+          @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(5px); }
             to { opacity: 1; transform: translateY(0); }
-        }
-
-        .message-header {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            font-weight: 600;
-            font-size: 13px;
-        }
-
-        .message-avatar {
-            width: 24px;
-            height: 24px;
+          }
+          
+          .avatar {
+            width: 28px;
+            height: 28px;
             border-radius: 50%;
             display: flex;
             align-items: center;
             justify-content: center;
-            font-size: 12px;
             font-weight: bold;
-        }
-
-        .user-avatar {
-            background-color: var(--vscode-button-background);
+            flex-shrink: 0;
+          }
+          
+          .user .avatar { 
+            background-color: var(--vscode-button-background); 
             color: var(--vscode-button-foreground);
-        }
-
-        .assistant-avatar {
-            background-color: var(--vscode-textLink-foreground);
+          }
+          
+          .assistant .avatar { 
+            background-color: var(--vscode-textLink-foreground); 
             color: white;
-        }
-
-        .message-content {
-            padding: 12px;
-            border-radius: 8px;
-            line-height: 1.6;
-            white-space: pre-wrap;
-            word-wrap: break-word;
-        }
-
-        .user-message .message-content {
+          }
+          
+          .message-content {
+            flex: 1;
+            padding: var(--spacing-sm) var(--spacing-md);
+            border-radius: var(--border-radius);
+            line-height: 1.5;
+            position: relative;
+          }
+          
+          .user .message-content {
             background-color: var(--vscode-input-background);
             border: 1px solid var(--vscode-input-border);
-            margin-left: 32px;
-        }
-
-        .assistant-message .message-content {
+            margin-left: 40px;
+          }
+          
+          .assistant .message-content {
             background-color: var(--vscode-editor-background);
             border: 1px solid var(--vscode-panel-border);
-            margin-left: 32px;
-        }
-
-        .code-block {
-            margin: 12px 0;
-            border-radius: 6px;
+            margin-right: 40px;
+          }
+          
+          .code-block {
+            margin: var(--spacing-sm) 0;
+            border-radius: var(--border-radius);
             overflow: hidden;
             border: 1px solid var(--vscode-panel-border);
-        }
-
-        .code-header {
+          }
+          
+          .code-header {
             background-color: var(--vscode-editorGroupHeader-tabsBackground);
-            padding: 8px 12px;
+            padding: var(--spacing-xs) var(--spacing-sm);
             display: flex;
             justify-content: space-between;
             align-items: center;
-            font-size: 12px;
+            font-size: 0.85em;
             border-bottom: 1px solid var(--vscode-panel-border);
-        }
-
-        .code-language {
-            color: var(--vscode-textLink-foreground);
-            font-weight: 600;
-        }
-
-        .code-actions {
+          }
+          
+          .code-actions {
             display: flex;
-            gap: 8px;
-        }
-
-        .code-button {
-            background: var(--vscode-button-background);
-            color: var(--vscode-button-foreground);
-            border: none;
-            padding: 4px 12px;
-            border-radius: 4px;
-            cursor: pointer;
-            font-size: 11px;
-            transition: background-color 0.2s;
-        }
-
-        .code-button:hover {
-            background: var(--vscode-button-hoverBackground);
-        }
-
-        .code-content {
-            background-color: var(--vscode-editor-background);
-            padding: 12px;
-            overflow-x: auto;
-            font-family: var(--vscode-editor-font-family);
-            font-size: 13px;
-            line-height: 1.5;
-        }
-
-        .attached-files {
-            display: flex;
-            flex-wrap: wrap;
-            gap: 8px;
-            margin-top: 8px;
-            margin-left: 32px;
-        }
-
-        .attached-file {
-            background-color: var(--vscode-badge-background);
-            color: var(--vscode-badge-foreground);
-            padding: 4px 8px;
-            border-radius: 4px;
-            font-size: 11px;
-            display: flex;
-            align-items: center;
-            gap: 4px;
-        }
-
-        .typing-indicator {
-            display: none;
-            padding: 12px;
-            margin-left: 32px;
-        }
-
-        .typing-indicator.active {
-            display: block;
-        }
-
-        .typing-dots {
-            display: flex;
-            gap: 4px;
-        }
-
-        .typing-dot {
-            width: 8px;
-            height: 8px;
-            border-radius: 50%;
-            background-color: var(--vscode-textLink-foreground);
-            animation: typing 1.4s infinite;
-        }
-
-        .typing-dot:nth-child(2) {
-            animation-delay: 0.2s;
-        }
-
-        .typing-dot:nth-child(3) {
-            animation-delay: 0.4s;
-        }
-
-        @keyframes typing {
-            0%, 60%, 100% { opacity: 0.3; transform: translateY(0); }
-            30% { opacity: 1; transform: translateY(-4px); }
-        }
-
-        .input-container {
-            padding: 16px;
-            border-top: 1px solid var(--vscode-panel-border);
-            background-color: var(--vscode-sideBar-background);
-        }
-
-        .input-wrapper {
-            display: flex;
-            gap: 8px;
-            align-items: flex-end;
-        }
-
-        .input-area {
-            flex: 1;
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        #messageInput {
-            width: 100%;
-            min-height: 40px;
-            max-height: 120px;
-            padding: 10px 12px;
-            border: 1px solid var(--vscode-input-border);
-            background-color: var(--vscode-input-background);
-            color: var(--vscode-input-foreground);
-            border-radius: 6px;
-            resize: vertical;
-            font-family: var(--vscode-font-family);
-            font-size: var(--vscode-font-size);
-            outline: none;
-        }
-
-        #messageInput:focus {
-            border-color: var(--vscode-focusBorder);
-        }
-
-        .input-actions {
-            display: flex;
-            gap: 8px;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .attach-button {
+            gap: var(--spacing-xs);
+          }
+          
+          .code-button {
             background: none;
             border: 1px solid var(--vscode-button-border);
             color: var(--vscode-foreground);
-            padding: 6px 12px;
-            border-radius: 4px;
+            padding: 2px 6px;
+            border-radius: 3px;
             cursor: pointer;
-            font-size: 12px;
-            display: flex;
-            align-items: center;
-            gap: 6px;
+            font-size: 0.8em;
             transition: all 0.2s;
-        }
-
-        .attach-button:hover {
+          }
+          
+          .code-button:hover {
             background-color: var(--vscode-button-secondaryHoverBackground);
-        }
-
-        #sendButton {
-            background-color: var(--vscode-button-background);
-            color: var(--vscode-button-foreground);
+          }
+          
+          .code-content {
+            padding: var(--spacing-sm);
+            font-family: var(--vscode-editor-font-family);
+            font-size: 0.9em;
+            overflow-x: auto;
+            white-space: pre;
+            background-color: var(--vscode-editor-background);
+          }
+          
+          .typing-indicator {
+            display: flex;
+            gap: var(--spacing-xs);
+            padding: var(--spacing-sm) var(--spacing-md);
+            margin-left: 40px;
+            margin-bottom: var(--spacing-md);
+            opacity: 0;
+            transition: opacity 0.3s;
+          }
+          
+          .typing-indicator.active { opacity: 1; }
+          
+          .typing-dot {
+            width: 8px;
+            height: 8px;
+            background: var(--vscode-textLink-foreground);
+            border-radius: 50%;
+            animation: pulse 1.5s infinite;
+          }
+          
+          .typing-dot:nth-child(2) { animation-delay: 0.2s; }
+          .typing-dot:nth-child(3) { animation-delay: 0.4s; }
+          
+          @keyframes pulse {
+            0%, 100% { transform: scale(0.8); opacity: 0.6; }
+            50% { transform: scale(1); opacity: 1; }
+          }
+          
+          .input-container {
+            padding: var(--spacing-md);
+            border-top: 1px solid var(--vscode-panel-border);
+            background-color: var(--vscode-sideBar-background);
+            flex-shrink: 0;
+          }
+          
+          .input-box {
+            display: flex;
+            gap: var(--spacing-sm);
+            align-items: flex-end;
+          }
+          
+          #messageInput {
+            flex: 1;
+            min-height: 40px;
+            max-height: 200px;
+            padding: 8px 12px;
+            border: 1px solid var(--vscode-input-border);
+            background-color: var(--vscode-input-background);
+            color: var(--vscode-input-foreground);
+            border-radius: var(--border-radius);
+            resize: vertical;
+            font-family: inherit;
+            font-size: inherit;
+            outline: none;
+            transition: border-color 0.2s;
+          }
+          
+          #messageInput:focus {
+            border-color: var(--vscode-focusBorder);
+            box-shadow: 0 0 0 1px var(--vscode-focusBorder);
+          }
+          
+          .action-buttons {
+            display: flex;
+            gap: var(--spacing-sm);
+            margin-top: var(--spacing-xs);
+          }
+          
+          .attach-btn, .send-btn {
             border: none;
-            padding: 10px 20px;
-            border-radius: 6px;
+            border-radius: var(--border-radius);
+            padding: 6px 12px;
+            font-weight: 500;
             cursor: pointer;
-            font-weight: 600;
-            transition: background-color 0.2s;
-            min-width: 80px;
-        }
-
-        #sendButton:hover {
-            background-color: var(--vscode-button-hoverBackground);
-        }
-
-        #sendButton:disabled {
+            transition: all 0.2s;
+          }
+          
+          .attach-btn {
+            background: var(--vscode-button-secondaryBackground);
+            color: var(--vscode-button-secondaryForeground);
+          }
+          
+          .attach-btn:hover {
+            background: var(--vscode-button-secondaryHoverBackground);
+          }
+          
+          .send-btn {
+            background: var(--vscode-button-background);
+            color: var(--vscode-button-foreground);
+          }
+          
+          .send-btn:hover {
+            background: var(--vscode-button-hoverBackground);
+          }
+          
+          .send-btn:disabled {
             opacity: 0.5;
             cursor: not-allowed;
-        }
-
-        .empty-state {
+          }
+          
+          /* ✅ MINIMALIST UPDATE: Restructured attached files styling */
+          .attached-files {
+            display: flex;
+            flex-wrap: wrap;
+            gap: var(--spacing-xs);
+            min-height: 20px; /* Prevents layout shift when empty */
+            padding: 2px 0;
+          }
+          
+          .attached-file {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 10px;
+            background: var(--vscode-badge-background);
+            color: var(--vscode-badge-foreground);
+            border-radius: 20px; /* Pill shape */
+            font-size: 0.85em;
+            max-width: 100%;
+          }
+          
+          .attached-file::before {
+            content: "📎"; /* File icon */
+            flex-shrink: 0;
+          }
+          
+          .remove-attached-file {
+            cursor: pointer;
+            margin-left: 6px;
+            opacity: 0.7;
+            font-weight: bold;
+          }
+          
+          .remove-attached-file:hover {
+            opacity: 1;
+          }
+          /* ✅ END MINIMALIST UPDATE */
+          
+          .error {
+            color: var(--vscode-errorForeground);
+            padding: var(--spacing-sm);
+            border-radius: var(--border-radius);
+            background: rgba(255, 0, 0, 0.1);
+            margin: var(--spacing-sm) 0;
+          }
+          
+          .empty-state {
             display: flex;
             flex-direction: column;
             align-items: center;
             justify-content: center;
             height: 100%;
             text-align: center;
-            padding: 32px;
             color: var(--vscode-descriptionForeground);
-        }
-
-        .empty-state-icon {
-            font-size: 48px;
-            margin-bottom: 16px;
-            opacity: 0.5;
-        }
-
-        .empty-state h3 {
-            font-size: 16px;
-            margin-bottom: 8px;
-            color: var(--vscode-foreground);
-        }
-
-        .empty-state p {
-            font-size: 13px;
-            line-height: 1.6;
-        }
-
-        .suggestions {
+            padding: var(--spacing-lg);
+          }
+          
+          .suggestions {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-            gap: 12px;
-            margin-top: 24px;
-            width: 100%;
+            grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+            gap: var(--spacing-md);
+            margin-top: var(--spacing-lg);
             max-width: 600px;
-        }
-
-        .suggestion-card {
-            background-color: var(--vscode-input-background);
+          }
+          
+          .suggestion-card {
+            background: var(--vscode-input-background);
             border: 1px solid var(--vscode-input-border);
-            padding: 12px;
-            border-radius: 8px;
+            border-radius: var(--border-radius);
+            padding: var(--spacing-sm);
             cursor: pointer;
             transition: all 0.2s;
             text-align: left;
-        }
-
-        .suggestion-card:hover {
-            background-color: var(--vscode-list-hoverBackground);
+          }
+          
+          .suggestion-card:hover {
             border-color: var(--vscode-focusBorder);
-        }
-
-        .suggestion-title {
-            font-weight: 600;
-            font-size: 13px;
-            margin-bottom: 4px;
-        }
-
-        .suggestion-desc {
-            font-size: 11px;
-            color: var(--vscode-descriptionForeground);
-        }
-
-        ::-webkit-scrollbar {
-            width: 10px;
-        }
-
-        ::-webkit-scrollbar-track {
-            background: var(--vscode-editor-background);
-        }
-
-        ::-webkit-scrollbar-thumb {
-            background: var(--vscode-scrollbarSlider-background);
-            border-radius: 5px;
-        }
-
-        ::-webkit-scrollbar-thumb:hover {
-            background: var(--vscode-scrollbarSlider-hoverBackground);
-        }
-    </style>
-</head>
-<body>
-    <div class="header">
-        <h2>
-            <span>🤖</span>
-            <span>Qwen3 Assistant</span>
-        </h2>
-        <div class="header-actions">
-            <button class="icon-button" onclick="clearHistory()" title="Clear History">
-                🗑️ Clear
-            </button>
+            background: var(--vscode-list-hoverBackground);
+          }
+          
+          @media (max-width: 600px) {
+            .header h2 { font-size: 1.1em; }
+            .suggestions { grid-template-columns: 1fr; }
+          }
+        </style>
+      </head>
+      <body>
+        <div class="header">
+          <h2>🧠 Qwen3 Coder</h2>
+          <button class="action-button" id="clearHistoryBtn" title="Clear current workspace history">🗑️ Clear</button>
         </div>
-    </div>
-
-    <div class="messages-container" id="messagesContainer">
-        <div class="empty-state" id="emptyState">
-            <div class="empty-state-icon">💬</div>
-            <h3>Start a conversation</h3>
-            <p>Ask me anything about your code, get explanations, generate code, or get help with debugging.</p>
-            
+        
+        <div class="messages-container" id="messagesContainer">
+          <div class="empty-state" id="emptyState">
+            <div style="font-size: 3em; margin-bottom: 1rem;">💬</div>
+            <h3>Ask me anything about your code</h3>
+            <p style="margin: 0.5rem 0; max-width: 500px;">
+              Get explanations, generate code, find bugs, or optimize your existing code
+            </p>
             <div class="suggestions">
-                <div class="suggestion-card" onclick="useSuggestion('Explain the selected code')">
-                    <div class="suggestion-title">📖 Explain Code</div>
-                    <div class="suggestion-desc">Get detailed explanations</div>
-                </div>
-                <div class="suggestion-card" onclick="useSuggestion('Find bugs in my code')">
-                    <div class="suggestion-title">🐛 Find Bugs</div>
-                    <div class="suggestion-desc">Identify issues</div>
-                </div>
-                <div class="suggestion-card" onclick="useSuggestion('Optimize this function for better performance')">
-                    <div class="suggestion-title">⚡ Optimize</div>
-                    <div class="suggestion-desc">Improve performance</div>
-                </div>
-                <div class="suggestion-card" onclick="useSuggestion('Generate unit tests')">
-                    <div class="suggestion-title">✅ Write Tests</div>
-                    <div class="suggestion-desc">Create test cases</div>
-                </div>
+              <div class="suggestion-card" data-suggestion="Explain selected code in detail">📖 Explain Code</div>
+              <div class="suggestion-card" data-suggestion="Find potential bugs in this code">🐛 Find Bugs</div>
+              <div class="suggestion-card" data-suggestion="Optimize this function for performance">⚡ Optimize</div>
+              <div class="suggestion-card" data-suggestion="Generate unit tests for this module">✅ Write Tests</div>
             </div>
+          </div>
         </div>
-    </div>
-
-    <div class="typing-indicator" id="typingIndicator">
-        <div class="typing-dots">
-            <div class="typing-dot"></div>
-            <div class="typing-dot"></div>
-            <div class="typing-dot"></div>
+        
+        <div class="typing-indicator" id="typingIndicator">
+          <div class="typing-dot"></div>
+          <div class="typing-dot"></div>
+          <div class="typing-dot"></div>
         </div>
-    </div>
-
-    <div class="input-container">
-        <div class="input-wrapper">
-            <div class="input-area">
-                <textarea 
-                    id="messageInput" 
-                    placeholder="Ask Qwen3 anything... (Shift+Enter for new line)"
-                    rows="1"
-                ></textarea>
-                <div class="input-actions">
-                    <button class="attach-button" onclick="attachFile()">
-                        📎 Attach File
-                    </button>
-                    <button id="sendButton" onclick="sendMessage()">
-                        Send ↑
-                    </button>
-                </div>
-            </div>
+        
+        <!-- ✅ MINIMALIST UPDATE: Restructured input box layout -->
+        <div class="input-box" style="display: flex; flex-direction: column; gap: 6px; position: relative; background: var(--vscode-input-background); border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.04); padding: 12px;">
+          <!-- Textarea first -->
+          <textarea id="messageInput" placeholder="Type your message... (Shift+Enter for new line)" style="width: 100%; min-height: 40px; max-height: 160px; resize: none; overflow: hidden; border-radius: 6px; border: 1px solid var(--vscode-input-border); padding: 10px 12px; font-size: var(--vscode-font-size); font-family: inherit; background: var(--vscode-input-background); color: var(--vscode-input-foreground); scrollbar-width: none; -ms-overflow-style: none;"></textarea>
+          
+          <!-- Attached files container BELOW textarea -->
+          <div id="attachedFilesContainer" class="attached-files" style="min-height: 20px;"></div>
+          
+          <!-- Action buttons last -->
+          <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px;">
+            <button class="attach-btn" id="attachFileBtn" style="flex: 0 0 auto; padding: 6px 10px; border-radius: 6px; background: var(--vscode-button-secondaryBackground); border: 1px solid var(--vscode-input-border);">📁</button>
+            <div style="flex: 1;"></div>
+            <button class="send-btn" id="sendButton" aria-label="Send message" style="flex: 0 0 auto; min-width: 80px; padding: 6px 12px; border-radius: 6px; background: var(--vscode-button-background); border: none;">Send</button>
+          </div>
         </div>
-    </div>
+        <!-- ✅ END MINIMALIST UPDATE -->
 
-    <script>
-        const vscode = acquireVsCodeApi();
-        let messages = [];
-        let attachedFiles = [];
-
-        // Handle messages from extension
-        window.addEventListener('message', event => {
-            const message = event.data;
-            switch (message.type) {
-                case 'updateMessages':
-                    messages = message.messages;
-                    renderMessages();
-                    break;
-                case 'typing':
-                    document.getElementById('typingIndicator').classList.toggle('active', message.isTyping);
-                    if (message.isTyping) {
-                        scrollToBottom();
-                    }
-                    break;
-                case 'fileAttached':
-                    attachedFiles.push({path: message.filePath, name: message.fileName});
-                    updateAttachedFiles();
-                    break;
-            }
-        });
-
-        function renderMessages() {
-            const container = document.getElementById('messagesContainer');
-            const emptyState = document.getElementById('emptyState');
+        <script nonce="${nonce}">
+          (function() {
+            const vscode = acquireVsCodeApi();
+            const state = {
+              messages: [],
+              attachedFiles: [],
+              isProcessing: false,
+              workspaceKey: "",
+              lastMessageId: null
+            };
             
-            if (messages.length === 0) {
-                emptyState.style.display = 'flex';
-                return;
+            const elements = {
+              messagesContainer: document.getElementById('messagesContainer'),
+              emptyState: document.getElementById('emptyState'),
+              messageInput: document.getElementById('messageInput'),
+              sendButton: document.getElementById('sendButton'),
+              attachFileBtn: document.getElementById('attachFileBtn'),
+              clearHistoryBtn: document.getElementById('clearHistoryBtn'),
+              typingIndicator: document.getElementById('typingIndicator'),
+              attachedFilesContainer: document.getElementById('attachedFilesContainer')
+            };
+            
+            function init() {
+              console.log('Webview initialized');
+              initEventListeners();
+              
+              // Request initial state from extension
+              vscode.postMessage({ type: 'initialized' });
+              
+              // Auto-focus input
+              setTimeout(() => {
+                elements.messageInput.focus();
+              }, 300);
             }
             
-            emptyState.style.display = 'none';
+            function initEventListeners() {
+              elements.sendButton.addEventListener('click', sendMessage);
+              elements.attachFileBtn.addEventListener('click', attachCurrentFile);
+              elements.clearHistoryBtn.addEventListener('click', clearHistory);
+              elements.messageInput.addEventListener('keydown', handleKeydown);
+              elements.messageInput.addEventListener('input', autoResizeTextarea);
+              // Initial resize in case of pre-filled content
+              autoResizeTextarea.call(elements.messageInput);
+              
+              // Suggestion cards
+              document.querySelectorAll('.suggestion-card').forEach(card => {
+                card.addEventListener('click', () => {
+                  const suggestion = card.dataset.suggestion;
+                  elements.messageInput.value = suggestion;
+                  elements.messageInput.focus();
+                  autoResizeTextarea.call(elements.messageInput);
+                });
+              });
+              
+              // Delegate events for dynamic content
+              elements.messagesContainer.addEventListener('click', (e) => {
+                const target = e.target;
+                if (target.classList.contains('code-button')) {
+                  handleCodeAction(target);
+                }
+                if (target.closest('[data-action="regenerate"]')) {
+                  regenerateResponse();
+                }
+              });
+            }
             
-            container.innerHTML = messages.map(msg => {
-                const isUser = msg.role === 'user';
-                const avatar = isUser ? 'U' : 'Q';
-                const avatarClass = isUser ? 'user-avatar' : 'assistant-avatar';
-                const messageClass = isUser ? 'user-message' : 'assistant-message';
+            function handleCodeAction(button) {
+              const codeBlock = button.closest('.code-block');
+              if (!codeBlock) return;
+              
+              const codeContent = codeBlock.querySelector('.code-content');
+              if (!codeContent) return;
+              
+              const code = codeContent.textContent;
+              const action = button.dataset.action;
+              
+              if (action === 'copy') {
+                vscode.postMessage({ type: 'copyCode', code });
+              } else if (action === 'apply') {
+                const languageElement = codeBlock.querySelector('.code-language');
+                const language = languageElement ? languageElement.textContent : 'plaintext';
+                const fileName = button.dataset.fileName || null;
                 
-                let attachedFilesHtml = '';
-                if (msg.attachedFiles && msg.attachedFiles.length > 0) {
-                    attachedFilesHtml = '<div class="attached-files">' +
-                        msg.attachedFiles.map(file => 
-                            \`<div class="attached-file">📄 \${file.split(/[\\\\/]/).pop()}</div>\`
-                        ).join('') +
-                        '</div>';
-                }
-
-                let codeBlocksHtml = '';
-                if (msg.codeBlocks && msg.codeBlocks.length > 0) {
-                    codeBlocksHtml = msg.codeBlocks.map((block, idx) => \`
-                        <div class="code-block">
-                            <div class="code-header">
-                                <span class="code-language">\${block.language}</span>
-                                <div class="code-actions">
-                                    <button class="code-button" onclick='copyCode(\${JSON.stringify(block.code)})'>
-                                        Copy
-                                    </button>
-                                    <button class="code-button" onclick='applyCode(\${JSON.stringify(block.code)}, "", "\${block.language}")'>
-                                        Apply
-                                    </button>
-                                </div>
-                            </div>
-                            <pre class="code-content"><code>\${escapeHtml(block.code)}</code></pre>
-                        </div>
-                    \`).join('');
-                }
-
-                // Remove code blocks from content for display
-                let displayContent = msg.content.replace(/\`\`\`[\s\S]*?\`\`\`/g, '');
-
-                return \`
-                    <div class="message \${messageClass}">
-                        <div class="message-header">
-                            <div class="message-avatar \${avatarClass}">\${avatar}</div>
-                            <span>\${isUser ? 'You' : 'Qwen3'}</span>
-                        </div>
-                        <div class="message-content">\${escapeHtml(displayContent)}\${codeBlocksHtml}</div>
-                        \${attachedFilesHtml}
-                    </div>
-                \`;
-            }).join('');
-            
-            scrollToBottom();
-        }
-
-        function escapeHtml(text) {
-            const div = document.createElement('div');
-            div.textContent = text;
-            return div.innerHTML;
-        }
-
-        function sendMessage() {
-            const input = document.getElementById('messageInput');
-            const message = input.value.trim();
-            
-            if (!message) return;
-            
-            vscode.postMessage({
-                type: 'sendMessage',
-                message: message,
-                attachedFiles: attachedFiles.map(f => f.path)
-            });
-            
-            input.value = '';
-            attachedFiles = [];
-            updateAttachedFiles();
-            input.style.height = 'auto';
-        }
-
-        function clearHistory() {
-            if (confirm('Are you sure you want to clear the chat history?')) {
-                vscode.postMessage({ type: 'clearHistory' });
+                vscode.postMessage({ 
+                  type: 'applyCode', 
+                  code, 
+                  language,
+                  fileName
+                });
+              }
             }
-        }
-
-        function applyCode(code, fileName, language) {
-            vscode.postMessage({
-                type: 'applyCode',
-                code: code,
-                fileName: fileName,
-                language: language
-            });
-        }
-
-        function copyCode(code) {
-            vscode.postMessage({
-                type: 'copyCode',
-                code: code
-            });
-        }
-
-        function attachFile() {
-            vscode.postMessage({ type: 'attachFile' });
-        }
-
-        function useSuggestion(text) {
-            document.getElementById('messageInput').value = text;
-            document.getElementById('messageInput').focus();
-        }
-
-        function scrollToBottom() {
-            setTimeout(() => {
-                const container = document.getElementById('messagesContainer');
-                container.scrollTop = container.scrollHeight;
-            }, 100);
-        }
-
-        function updateAttachedFiles() {
-            // Could add UI for showing attached files in input area
-        }
-
-        // Handle Enter key
-        document.getElementById('messageInput').addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
+            
+            function handleKeydown(e) {
+              if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 sendMessage();
+              }
             }
-        });
+            
+            function autoResizeTextarea() {
+              const textarea = typeof this === 'object' ? this : elements.messageInput;
+              if (!textarea) return;
+              textarea.style.height = 'auto';
+              textarea.style.height = textarea.scrollHeight + 'px';
+            }
+            
+            async function sendMessage() {
+              const content = elements.messageInput.value.trim();
+              if (!content || state.isProcessing) return;
+              
+              // Generate unique ID to prevent duplicates
+              const messageId = Date.now().toString() + '-' + Math.random().toString(36).substr(2, 5);
+              
+              // Optimistic UI update
+              addMessage({
+                id: messageId,
+                role: 'user',
+                content,
+                timestamp: Date.now(),
+                attachedFiles: [...state.attachedFiles]
+              });
+              
+              // Clear input
+              elements.messageInput.value = '';
+              elements.messageInput.style.height = 'auto';
+              clearAttachedFiles();
+              
+              // Disable UI during processing
+              state.isProcessing = true;
+              elements.sendButton.disabled = true;
+              elements.attachFileBtn.disabled = true;
+              state.lastMessageId = messageId;
+              
+              // Send to extension, include messageId
+              vscode.postMessage({
+                type: 'sendMessage',
+                message: content,
+                attachedFiles: state.attachedFiles,
+                id: messageId
+              });
+            }
+            
+            function attachCurrentFile() {
+              vscode.postMessage({ type: 'attachFile' });
+            }
+            
+            function clearHistory() {
+              // VS Code webviews are sandboxed and do not allow confirm().
+              // Clear history immediately when Clear is clicked.
+              vscode.postMessage({ type: 'clearHistory' });
+            }
+            
+            function addMessage(message) {
+              // Hide empty-state
+              if (elements.emptyState.style.display !== 'none') {
+                elements.emptyState.style.display = 'none';
+              }
 
-        // Auto-resize textarea
-        document.getElementById('messageInput').addEventListener('input', (e) => {
-            e.target.style.height = 'auto';
-            e.target.style.height = Math.min(e.target.scrollHeight, 120) + 'px';
-        });
-    </script>
-</body>
-</html>`;
+              // Prevent duplicate messages (by ID)
+              if (state.messages.some(m => m.id === message.id)) {
+                // If it's a user message, ignore it (optimistic UI already added it)
+                if (message.role === 'user') {
+                  console.log('Duplicate user message ignored:', message.id);
+                  return;
+                }
+                // For assistant or error messages, allow update (could be retry, etc.)
+              }
+
+              const messageElement = createMessageElement(message);
+              elements.messagesContainer.appendChild(messageElement);
+              state.messages.push(message);
+              scrollToBottom();
+            }
+            
+            function createMessageElement(message) {
+              const messageDiv = document.createElement('div');
+              messageDiv.className = \`message \${message.role}\`;
+              messageDiv.dataset.messageId = message.id;
+              
+              const time = new Date(message.timestamp).toLocaleTimeString([], { 
+                hour: '2-digit', 
+                minute: '2-digit' 
+              });
+              
+              const headerActions = message.role === 'assistant' 
+                ? \`<button class="action-button" data-action="regenerate" title="Regenerate response" style="background:none;border:none;color:var(--vscode-textLink-foreground);cursor:pointer;font-size:1.2em;line-height:1;padding:0;margin-left:8px">🔄</button>\`
+                : '';
+              
+              messageDiv.innerHTML = \`
+                <div class="message-content">
+                  <div class="message-header" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;font-size:0.85em;color:var(--vscode-descriptionForeground);">
+                    <span>\${message.role === 'user' ? 'You' : 'Assistant'} • \${time}</span>
+                    \${headerActions}
+                  </div>
+                  \${renderMessageContent(message)}
+                </div>
+              \`;
+              
+              return messageDiv;
+            }
+            
+            function renderMessageContent(message) {
+              if (message.content.startsWith('⚠️ Error:')) {
+                return \`<div class="error">\${escapeHtml(message.content)}</div>\`;
+              }
+              
+              if (message.role === 'user' && message.attachedFiles?.length) {
+                return \`
+                  <div>\${escapeHtml(message.content)}</div>
+                  <div class="attached-files" style="margin-top:8px">
+                    \${message.attachedFiles.map(file => 
+                      \`<span class="attached-file">📄 \${escapeHtml(file.name)}</span>\`
+                    ).join('')}
+                  </div>
+                \`;
+              }
+              
+              // For assistant messages with code blocks
+              return message.codeBlocks?.length 
+                ? renderWithCodeBlocks(message.content, message.codeBlocks)
+                : \`<div>\${escapeHtml(message.content).replace(/\\n/g, '<br>')}</div>\`;
+            }
+            
+            function renderWithCodeBlocks(content, codeBlocks) {
+              // Split content by code blocks properly
+              const parts = [];
+              let lastIndex = 0;
+              let blockIndex = 0;
+              
+              // Use proper regex for code blocks
+              const codeBlockRegex = /(\w+)?\\n([\\s\\S]+?)/g;
+              let match;
+              
+              while ((match = codeBlockRegex.exec(content)) !== null) {
+                // Add text before code block
+                if (match.index > lastIndex) {
+                  parts.push({
+                    type: 'text',
+                    content: content.substring(lastIndex, match.index)
+                  });
+                }
+                
+                // Add code block
+                if (codeBlocks[blockIndex]) {
+                  parts.push({
+                    type: 'code',
+                    block: codeBlocks[blockIndex]
+                  });
+                  blockIndex++;
+                }
+                
+                lastIndex = codeBlockRegex.lastIndex;
+              }
+              
+              // Add remaining text
+              if (lastIndex < content.length) {
+                parts.push({
+                  type: 'text',
+                  content: content.substring(lastIndex)
+                });
+              }
+              
+              // Render all parts
+              return parts.map(part => {
+                if (part.type === 'text') {
+                  return \`<div>\${escapeHtml(part.content).replace(/\\n/g, '<br>')}</div>\`;
+                } else if (part.type === 'code' && part.block) {
+                  return renderCodeBlock(part.block);
+                }
+                return '';
+              }).join('');
+            }
+            
+            function renderCodeBlock(block) {
+              return \`
+                <div class="code-block">
+                  <div class="code-header">
+                    <span class="code-language">\${escapeHtml(block.language)}</span>
+                    <div class="code-actions">
+                      <button class="code-button" data-action="copy" title="Copy to clipboard">Copy</button>
+                      <button class="code-button" data-action="apply" 
+                        data-file-name="\${block.fileName || ''}" 
+                        title="Apply to current file">Apply</button>
+                    </div>
+                  </div>
+                  <div class="code-content">\${escapeHtml(block.code)}</div>
+                </div>
+              \`;
+            }
+            
+            function clearMessages() {
+              elements.messagesContainer.innerHTML = '';
+              elements.emptyState.style.display = 'flex';
+              state.messages = [];
+            }
+            
+            function clearAttachedFiles() {
+              state.attachedFiles = [];
+              elements.attachedFilesContainer.innerHTML = '';
+            }
+            
+            function scrollToBottom() {
+              elements.messagesContainer.scrollTop = elements.messagesContainer.scrollHeight;
+            }
+            
+            function showTypingIndicator(show) {
+              elements.typingIndicator.classList.toggle('active', show);
+              if (show) scrollToBottom();
+            }
+            
+            function regenerateResponse() {
+              // Clear messages after last user message
+              const lastUserIndex = state.messages
+                .map((m, i) => ({ m, i }))
+                .reverse()
+                .find(item => item.m.role === 'user')?.i;
+                
+              if (lastUserIndex !== undefined) {
+                state.messages = state.messages.slice(0, lastUserIndex + 1);
+                clearMessages();
+                state.messages.forEach(msg => addMessage(msg));
+                vscode.postMessage({ type: 'regenerate' });
+              }
+            }
+            
+            // Security: Escape HTML to prevent XSS
+            function escapeHtml(str) {
+              if (typeof str !== 'string') return '';
+              return str.replace(/[&<>"']/g, m => 
+                ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m] || m)
+              );
+            }
+            
+            function formatTime(timestamp) {
+              const date = new Date(timestamp);
+              return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            }
+            
+            // Handle messages from extension
+            window.addEventListener('message', event => {
+              const message = event.data;
+              
+              console.log('Received message from extension:', message.type);
+              
+              switch (message.type) {
+                case 'fullStateUpdate':
+                  state.workspaceKey = message.workspace;
+                  state.isProcessing = message.isProcessing || false;
+                  clearMessages();
+                  message.messages.forEach(msg => {
+                    // Prevent duplicates during initial load
+                    if (!state.messages.some(m => m.id === msg.id)) {
+                      addMessage(msg);
+                      state.messages.push(msg);
+                    }
+                  });
+                  break;
+                  
+                case 'messageAdded':
+                  // Prevent duplicate messages from extension
+                  if (!state.messages.some(m => m.id === message.message.id)) {
+                    addMessage(message.message);
+                    state.messages.push(message.message);
+                  }
+                  break;
+                  
+                case 'clearHistory':
+                  clearMessages();
+                  clearAttachedFiles();
+                  break;
+                  
+                case 'typing':
+                  showTypingIndicator(message.isTyping);
+                  break;
+                  
+                case 'fileAttached':
+                  // Prevent duplicate file attachments
+                  if (!state.attachedFiles.some(f => f.path === message.filePath)) {
+                    state.attachedFiles.push({
+                      path: message.filePath,
+                      name: message.fileName
+                    });
+                    updateAttachedFilesUI();
+                  }
+                  break;
+                  
+                case 'error':
+                  addMessage({
+                    id: Date.now().toString(),
+                    role: 'assistant',
+                    content: \`⚠️ \${message.text}\`,
+                    timestamp: Date.now()
+                  });
+                  break;
+              }
+              
+              // Re-enable UI after processing
+              if (['messageAdded', 'error', 'clearHistory'].includes(message.type)) {
+                state.isProcessing = false;
+                elements.sendButton.disabled = false;
+                elements.attachFileBtn.disabled = false;
+              }
+            });
+            
+            function updateAttachedFilesUI() {
+              elements.attachedFilesContainer.innerHTML = state.attachedFiles.map(file => 
+                \`<span class="attached-file">📄 \${escapeHtml(file.name)} 
+                  <span class="remove-attached-file" data-path="\${escapeHtml(file.path)}" style="cursor:pointer;color:var(--vscode-textLink-foreground);margin-left:4px">⨯</span>
+                </span>\`
+              ).join('');
+              // Add event listeners for remove buttons (CSP-safe)
+              Array.from(elements.attachedFilesContainer.querySelectorAll('.remove-attached-file')).forEach(el => {
+                el.addEventListener('click', function(e) {
+                  e.stopPropagation(); // Prevent parent click handlers
+                  const path = this.getAttribute('data-path');
+                  window.removeAttachedFile(path);
+                });
+              });
+            }
+            
+            window.removeAttachedFile = function(path) {
+              console.log('Remove attached file called with:', path);
+              state.attachedFiles = state.attachedFiles.filter(f => f.path !== path);
+              updateAttachedFilesUI();
+            };
+            
+            // Initialize
+            init();
+          })();
+        </script>
+      </body>
+    </html>
+    `;
   }
 }

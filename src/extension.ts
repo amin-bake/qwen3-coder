@@ -1,38 +1,64 @@
-// The module 'vscode' contains the VS Code extensibility API
-// Import the module and reference it with the alias vscode in your code below
 import * as vscode from "vscode";
-import axios from "axios";
-import LRUCache from "lru-cache";
+import { LRUCache } from "lru-cache"; // FIXED: Correct import for LRUCache
 import { ChatPanelProvider } from "./chatPanel";
 import { AIService } from "./aiService";
 import { InlineCompletionProvider } from "./inlineCompletionProvider";
+import { AgenticFeatures } from "./agenticFeatures";
+import * as crypto from "crypto"; // FIXED: Import crypto module
 
 interface CacheEntry {
   response: string;
   timestamp: number;
 }
+
 export class Qwen3Extension {
   private context: vscode.ExtensionContext;
-  private cache!: LRUCache<string, CacheEntry>;
-  private rateLimiter: Map<string, number> = new Map();
-  private logger: vscode.OutputChannel;
-  private terminals: Map<string, vscode.Terminal> = new Map();
+  private cache!: LRUCache<string, CacheEntry>; // FIXED: Correct type usage
+  public aiService: AIService; // FIXED: Changed from private to public
   private chatProvider?: ChatPanelProvider;
-  private aiService: AIService;
+  private inlineProvider?: InlineCompletionProvider;
+  private agenticFeatures: AgenticFeatures;
+  private logger: vscode.OutputChannel;
+  private statusBar: vscode.StatusBarItem;
+  private terminals: Map<string, vscode.Terminal> = new Map();
 
   constructor(context: vscode.ExtensionContext) {
     this.context = context;
     this.logger = vscode.window.createOutputChannel("Qwen3 Assistant");
+    this.statusBar = vscode.window.createStatusBarItem(
+      vscode.StatusBarAlignment.Right,
+      100
+    );
+
+    // Initialize services
     this.aiService = new AIService(context);
+    this.agenticFeatures = new AgenticFeatures(this);
+  }
+
+  public activate() {
+    this.log("Qwen3 Assistant is now active!");
     this.initializeCache();
+    this.setupStatusBar();
+    this.registerCommands();
+    this.registerChatPanel();
+    this.registerInlineCompletion();
+
+    // Show welcome message on first activation
+    const firstActivation = !this.context.globalState.get(
+      "qwen3.firstActivated"
+    );
+    if (firstActivation) {
+      this.context.globalState.update("qwen3.firstActivated", true);
+      this.showWelcomeMessage();
+    }
   }
 
   private initializeCache() {
-    const cacheSize = 100; // Store up to 100 responses
-    const cacheTTL =
-      (vscode.workspace.getConfiguration().get("qwen3.cacheTTL") as number) *
-      1000;
+    const config = vscode.workspace.getConfiguration("qwen3");
+    const cacheSize = config.get<number>("cacheSize", 100);
+    const cacheTTL = config.get<number>("cacheTTL", 300) * 1000; // Convert to milliseconds
 
+    // FIXED: Correct LRUCache initialization
     this.cache = new LRUCache<string, CacheEntry>({
       max: cacheSize,
       ttl: cacheTTL,
@@ -40,26 +66,34 @@ export class Qwen3Extension {
     });
   }
 
-  public activate() {
-    this.log("Qwen3 Assistant is now active!");
+  private setupStatusBar() {
+    this.statusBar.text = "$(comment-discussion) Qwen3";
+    this.statusBar.tooltip = "Qwen3 Coder Assistant";
+    this.statusBar.command = "qwen3-coder.openChat";
+    this.statusBar.show();
 
-    // Register chat panel provider
+    this.context.subscriptions.push(this.statusBar);
+  }
+
+  private registerChatPanel() {
     this.chatProvider = new ChatPanelProvider(
       this.context,
       async (message, attachedFiles) => {
-        return await this.handleChatMessage(message, attachedFiles);
+        return this.handleChatMessage(message, attachedFiles);
       }
     );
 
     this.context.subscriptions.push(
       vscode.window.registerWebviewViewProvider(
         ChatPanelProvider.viewType,
-        this.chatProvider
+        this.chatProvider,
+        { webviewOptions: { retainContextWhenHidden: true } }
       )
     );
+  }
 
-    // Register inline completion provider
-    const inlineProvider = new InlineCompletionProvider(
+  private registerInlineCompletion() {
+    this.inlineProvider = new InlineCompletionProvider(
       this.context,
       this.aiService
     );
@@ -67,67 +101,72 @@ export class Qwen3Extension {
     this.context.subscriptions.push(
       vscode.languages.registerInlineCompletionItemProvider(
         { pattern: "**" },
-        inlineProvider
+        this.inlineProvider
       )
     );
+  }
 
-    // Register all commands
+  private registerCommands() {
     const commands = [
       vscode.commands.registerCommand("qwen3-coder.openChat", () =>
-        this.openChat()
+        vscode.commands.executeCommand("qwen3-coder.chatView.focus")
       ),
+
       vscode.commands.registerCommand("qwen3-coder.askQuestion", () =>
         this.askQuestion()
       ),
-      vscode.commands.registerCommand("qwen3-coder.inlineSuggest", () =>
-        this.inlineSuggest()
-      ),
+
       vscode.commands.registerCommand("qwen3-coder.explainCode", () =>
         this.explainCode()
       ),
+
       vscode.commands.registerCommand("qwen3-coder.fixCode", () =>
         this.fixCode()
       ),
+
       vscode.commands.registerCommand("qwen3-coder.generateCode", () =>
         this.generateCode()
       ),
+
       vscode.commands.registerCommand("qwen3-coder.searchWorkspace", () =>
         this.searchWorkspace()
       ),
+
       vscode.commands.registerCommand("qwen3-coder.runTerminalCommand", () =>
         this.runTerminalCommand()
       ),
+
       vscode.commands.registerCommand("qwen3-coder.showDashboard", () =>
         this.showDashboard()
+      ),
+
+      vscode.commands.registerCommand(
+        "qwen3-coder.analyzeWorkspace",
+        async () => {
+          const analysis = await this.aiService.analyzeWorkspaceStructure();
+          this.showResponse(analysis, "Workspace Analysis");
+        }
       ),
     ];
 
     this.context.subscriptions.push(...commands);
-
-    // Initialize status bar
-    this.updateStatusBar();
-  }
-
-  private async openChat() {
-    await vscode.commands.executeCommand("qwen3-coder.chatView.focus");
   }
 
   private async handleChatMessage(
     message: string,
-    attachedFiles?: string[]
+    attachedFiles?: { path: string; name: string }[]
   ): Promise<string> {
-    this.log(`Chat message: ${message}`);
+    this.log(`Handling chat message: ${message.substring(0, 50)}...`);
 
     try {
-      // Get editor context if available
       const editorContext = this.aiService.getEditorContext();
+      const workspaceKey = this.getWorkspaceKey();
 
-      // Build context for AI
       const context: any = {
-        conversationHistory: [], // Chat panel manages this
+        workspaceKey,
       };
 
-      // Add code context if editor is open
+      // Add code context if available
       if (editorContext) {
         context.codeContext = editorContext.selection || editorContext.content;
       }
@@ -135,188 +174,73 @@ export class Qwen3Extension {
       // Add attached files content
       if (attachedFiles && attachedFiles.length > 0) {
         const fileContents = await Promise.all(
-          attachedFiles.map(async (filePath) => {
+          attachedFiles.map(async (file) => {
             try {
-              const content = await this.aiService.getFileContent(filePath);
-              return `File: ${filePath}\n\`\`\`\n${content}\n\`\`\``;
+              const content = await this.aiService.getFileContent(file.path);
+              return `File: ${file.name}\n\`\`\`\n${content.substring(
+                0,
+                1000
+              )}\n\`\`\``;
             } catch (error) {
-              return `File: ${filePath} (could not read)`;
+              return `File: ${file.name} (could not read content)`;
             }
           })
         );
+
         context.codeContext =
           (context.codeContext || "") + "\n\n" + fileContents.join("\n\n");
       }
 
-      // Call AI service with streaming
-      const response = await this.aiService.sendMessage(message, context);
-
-      return response;
-    } catch (error) {
-      this.log(`Error in chat: ${error}`);
-      throw error;
-    }
-  }
-
-  private log(message: string) {
-    if (vscode.workspace.getConfiguration().get("qwen3.enableLogging")) {
-      this.logger.appendLine(`[${new Date().toISOString()}] ${message}`);
-    }
-  }
-
-  private async checkRateLimit(): Promise<boolean> {
-    const now = Date.now();
-    const delay = vscode.workspace
-      .getConfiguration()
-      .get("qwen3.rateLimitDelay") as number;
-    const lastCall = this.rateLimiter.get("lastCall") || 0;
-
-    if (now - lastCall < delay) {
-      const waitTime = delay - (now - lastCall);
-      await new Promise((resolve) => setTimeout(resolve, waitTime));
-    }
-
-    this.rateLimiter.set("lastCall", Date.now());
-    return true;
-  }
-
-  private async callQwen3API(
-    prompt: string,
-    systemPrompt?: string
-  ): Promise<string> {
-    await this.checkRateLimit();
-
-    const apiKey = vscode.workspace
-      .getConfiguration()
-      .get("qwen3.apiKey") as string;
-    const model = vscode.workspace
-      .getConfiguration()
-      .get("qwen3.model") as string;
-    const temperature = vscode.workspace
-      .getConfiguration()
-      .get("qwen3.temperature") as number;
-    const maxTokens = vscode.workspace
-      .getConfiguration()
-      .get("qwen3.maxTokens") as number;
-
-    if (!apiKey) {
-      throw new Error(
-        "OpenRouter API key not found. Please set it in settings."
-      );
-    }
-
-    // Create cache key
-    const cacheKey = `${prompt}-${model}-${temperature}`;
-    const cacheEnabled = vscode.workspace
-      .getConfiguration()
-      .get("qwen3.cacheEnabled") as boolean;
-
-    if (cacheEnabled) {
+      // Check cache first
+      const cacheKey = this.getCacheKey(message, context);
       const cached = this.cache.get(cacheKey);
+
       if (cached) {
         this.log("Returning cached response");
         return cached.response;
       }
-    }
 
-    try {
-      const response = await axios.post(
-        "https://openrouter.ai/api/v1/chat/completions",
-        {
-          model: model,
-          messages: [
-            {
-              role: "system",
-              content:
-                systemPrompt ||
-                "You are an expert coding assistant. Provide helpful, concise, and accurate code suggestions. Include code examples when relevant.",
-            },
-            {
-              role: "user",
-              content: prompt,
-            },
-          ],
-          temperature: temperature,
-          max_tokens: maxTokens,
-        },
-        {
-          headers: {
-            Authorization: `Bearer ${apiKey}`,
-            "Content-Type": "application/json",
-            "HTTP-Referer": vscode.env.uriScheme,
-            "X-Title": "Qwen3 VSCode Extension",
-          },
-          timeout: 30000, // 30 second timeout
-        }
-      );
+      // Get response from AI service
+      const response = await this.aiService.sendMessage(message, context);
 
-      const result = response.data.choices[0].message.content;
+      // Cache the response
+      this.cache.set(cacheKey, {
+        response,
+        timestamp: Date.now(),
+      });
 
-      if (cacheEnabled) {
-        this.cache.set(cacheKey, {
-          response: result,
-          timestamp: Date.now(),
-        });
-      }
-
-      return result;
-    } catch (error: any) {
-      this.log(`API Error: ${error.message}`);
-      if (error.response) {
-        throw new Error(
-          `API Error: ${error.response.status} - ${
-            error.response.data?.error?.message || "Unknown error"
-          }`
-        );
-      }
+      return response;
+    } catch (error) {
+      this.log(`Error in chat message handling: ${error}`);
       throw error;
     }
   }
 
-  private async getCurrentFileContext(): Promise<string> {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) {
-      return "";
-    }
+  private getCacheKey(message: string, context: any): string {
+    const workspaceKey = context.workspaceKey || "global";
+    const codeContextHash = context.codeContext
+      ? crypto
+          .createHash("md5")
+          .update(context.codeContext)
+          .digest("hex")
+          .substring(0, 8) // FIXED: Proper crypto usage
+      : "no-context";
 
-    const document = editor.document;
-    const selection = editor.selection;
-    const selectedText = document.getText(selection);
-
-    if (selectedText) {
-      return `Current file: ${document.fileName}\nSelected code:\n${selectedText}`;
-    }
-
-    return `Current file: ${document.fileName}\nFull content:\n${document
-      .getText()
-      .substring(0, 2000)}`;
+    return `${workspaceKey}-${codeContextHash}-${message.substring(0, 100)}`;
   }
 
-  private async getMultiFileContext(): Promise<string> {
-    const contextLimit = vscode.workspace
-      .getConfiguration()
-      .get("qwen3.contextWindow") as number;
-    const files = await vscode.workspace.findFiles(
-      "**/*.{ts,js,py,java,go,cpp,cs,rb}",
-      "**/node_modules/**"
-    );
-
-    let context = "Project structure and related files:\n\n";
-
-    for (let i = 0; i < Math.min(files.length, contextLimit); i++) {
-      try {
-        const doc = await vscode.workspace.openTextDocument(files[i]);
-        const content = doc.getText().substring(0, 1000); // Limit file size
-        context += `File: ${files[i].path}\nContent preview:\n${content}\n\n`;
-      } catch (error) {
-        this.log(`Could not read file: ${files[i].path}`);
-      }
+  private getWorkspaceKey(): string {
+    const folders = vscode.workspace.workspaceFolders;
+    if (!folders?.length) {
+      return "global-workspace";
     }
 
-    return context;
+    const hash = crypto.createHash("sha256"); // FIXED: Proper crypto usage
+    hash.update(folders[0].uri.fsPath);
+    return `ws-${hash.digest("hex").substring(0, 12)}`;
   }
 
-  // Feature 1: Command Palette Integration (Already implemented)
+  // FIXED: Added all missing methods
   private async askQuestion() {
     const editor = vscode.window.activeTextEditor;
     if (!editor) {
@@ -343,12 +267,18 @@ export class Qwen3Extension {
       progressOptions,
       async (progress, token) => {
         try {
-          const fileContext = await this.getCurrentFileContext();
-          const multiFileContext = await this.getMultiFileContext();
+          const fileContext = this.aiService.getEditorContext();
+          const workspaceAnalysis =
+            await this.aiService.analyzeWorkspaceStructure();
 
-          const fullPrompt = `${multiFileContext}\n\n${fileContext}\n\nQuestion: ${question}`;
+          let context = "";
+          if (fileContext) {
+            context = fileContext.selection || fileContext.content;
+          }
 
-          const response = await this.callQwen3API(fullPrompt);
+          const fullPrompt = `${workspaceAnalysis}\n\nCurrent context:\n${context}\n\nQuestion: ${question}`;
+
+          const response = await this.aiService.sendMessage(fullPrompt);
           this.showResponse(response, "Qwen3 Response");
         } catch (error: any) {
           vscode.window.showErrorMessage(`Error: ${error.message}`);
@@ -357,53 +287,10 @@ export class Qwen3Extension {
     );
   }
 
-  // Feature 2: Inline Code Suggestions
-  private async inlineSuggest() {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) {
-      return;
-    }
-
-    const position = editor.selection.active;
-    const line = editor.document.lineAt(position);
-    const context = `Code before cursor:\n${line.text.substring(
-      0,
-      position.character
-    )}\n\nComplete the code:`;
-
-    try {
-      const response = await this.callQwen3API(
-        context,
-        "You are an expert code completion assistant. Provide only the code to complete the current line/statement without additional explanation."
-      );
-
-      // Show suggestion as a quick pick or temporary overlay
-      const suggestion = response.trim();
-      const items: vscode.QuickPickItem[] = [
-        { label: suggestion, description: "Accept suggestion" },
-        { label: "Cancel", description: "Discard suggestion" },
-      ];
-
-      const choice = await vscode.window.showQuickPick(items, {
-        placeHolder: "Accept Qwen3 suggestion?",
-      });
-
-      if (choice?.label === suggestion) {
-        const edit = new vscode.WorkspaceEdit();
-        edit.insert(editor.document.uri, position, suggestion);
-        await vscode.workspace.applyEdit(edit);
-      }
-    } catch (error: any) {
-      vscode.window.showErrorMessage(
-        `Inline suggestion error: ${error.message}`
-      );
-    }
-  }
-
-  // Feature 3: Multi-file Context Awareness
   private async explainCode() {
     const editor = vscode.window.activeTextEditor;
     if (!editor) {
+      vscode.window.showErrorMessage("No active editor");
       return;
     }
 
@@ -413,21 +300,128 @@ export class Qwen3Extension {
       return;
     }
 
-    const multiFileContext = await this.getMultiFileContext();
-    const prompt = `${multiFileContext}\n\nCode to explain:\n${selectedText}\n\nExplain this code in detail, including its purpose and how it works.`;
+    const workspaceAnalysis = await this.aiService.analyzeWorkspaceStructure();
+    const prompt = `${workspaceAnalysis}\n\nCode to explain:\n${selectedText}\n\nExplain this code in detail, including its purpose and how it works.`;
 
     try {
-      const response = await this.callQwen3API(
-        prompt,
-        "Explain the given code clearly and concisely. Include potential improvements if applicable."
-      );
+      const response = await this.aiService.sendMessage(prompt, {
+        conversationHistory: [
+          {
+            role: "system",
+            content:
+              "Explain the given code clearly and concisely. Include potential improvements if applicable.",
+          },
+        ],
+      });
       this.showResponse(response, "Code Explanation");
     } catch (error: any) {
       vscode.window.showErrorMessage(`Explanation error: ${error.message}`);
     }
   }
 
-  // Feature 4: Terminal Integration
+  private async fixCode() {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
+      vscode.window.showErrorMessage("No active editor");
+      return;
+    }
+
+    const selectedText = editor.document.getText(editor.selection);
+    if (!selectedText) {
+      vscode.window.showWarningMessage("Please select problematic code to fix");
+      return;
+    }
+
+    const prompt = `Code to fix:\n${selectedText}\n\nIdentify issues and provide fixed code. Only return the corrected code, no explanations.`;
+
+    try {
+      const response = await this.aiService.sendMessage(prompt, {
+        conversationHistory: [
+          {
+            role: "system",
+            content:
+              "Provide only the corrected code. No explanations, no comments, just the fixed code.",
+          },
+        ],
+      });
+
+      const edit = new vscode.WorkspaceEdit();
+      edit.replace(editor.document.uri, editor.selection, response);
+      await vscode.workspace.applyEdit(edit);
+
+      vscode.window.showInformationMessage("Code fixed successfully!");
+    } catch (error: any) {
+      vscode.window.showErrorMessage(`Fix error: ${error.message}`);
+    }
+  }
+
+  private async generateCode() {
+    const requirement = await vscode.window.showInputBox({
+      prompt: "Describe what code you want to generate",
+      placeHolder: "e.g., Generate a React component for a todo list",
+    });
+
+    if (!requirement) {
+      return;
+    }
+
+    try {
+      const response = await this.aiService.sendMessage(
+        `Generate code for: ${requirement}`
+      );
+      this.showResponse(response, "Generated Code");
+    } catch (error: any) {
+      vscode.window.showErrorMessage(`Generation error: ${error.message}`);
+    }
+  }
+
+  private async searchWorkspace() {
+    const query = await vscode.window.showInputBox({
+      prompt: "Search workspace for",
+      placeHolder: "e.g., function name, variable, pattern",
+    });
+
+    if (!query) {
+      return;
+    }
+
+    try {
+      const files = await vscode.workspace.findFiles(
+        "**/*.{ts,js,py,java,go,cpp,cs,rb}",
+        "**/{node_modules,dist,build,.git}/**",
+        50
+      );
+      let results = "";
+
+      for (const file of files) {
+        try {
+          const doc = await vscode.workspace.openTextDocument(file);
+          const content = doc.getText();
+
+          if (content.toLowerCase().includes(query.toLowerCase())) {
+            const matches = content.match(new RegExp(query, "gi"));
+            results += `\nFile: ${vscode.workspace.asRelativePath(
+              file
+            )}\nMatches: ${matches?.length || 0}\nPreview: ${content.substring(
+              0,
+              200
+            )}...\n`;
+          }
+        } catch (error) {
+          continue; // Skip unreadable files
+        }
+      }
+
+      if (results) {
+        this.showResponse(results, "Search Results");
+      } else {
+        vscode.window.showInformationMessage(`No matches found for: ${query}`);
+      }
+    } catch (error: any) {
+      vscode.window.showErrorMessage(`Search error: ${error.message}`);
+    }
+  }
+
   private async runTerminalCommand() {
     const command = await vscode.window.showInputBox({
       prompt: "Enter command for Qwen3 to suggest",
@@ -439,9 +433,17 @@ export class Qwen3Extension {
     }
 
     try {
-      const response = await this.callQwen3API(
+      const response = await this.aiService.sendMessage(
         `Given the current project context, suggest a terminal command to: ${command}. Return ONLY the command, nothing else.`,
-        "Return only the exact terminal command that should be executed. No explanations, no code blocks, just the command itself."
+        {
+          conversationHistory: [
+            {
+              role: "system",
+              content:
+                "Return only the exact terminal command that should be executed. No explanations, no code blocks, just the command itself.",
+            },
+          ],
+        }
       );
 
       // Create or get existing terminal
@@ -466,101 +468,6 @@ export class Qwen3Extension {
     }
   }
 
-  // Feature 5: Additional Commands
-  private async fixCode() {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) {
-      return;
-    }
-
-    const selectedText = editor.document.getText(editor.selection);
-    if (!selectedText) {
-      vscode.window.showWarningMessage("Please select problematic code to fix");
-      return;
-    }
-
-    const prompt = `Code to fix:\n${selectedText}\n\nIdentify issues and provide fixed code. Only return the corrected code, no explanations.`;
-
-    try {
-      const response = await this.callQwen3API(
-        prompt,
-        "Provide only the corrected code. No explanations, no comments, just the fixed code."
-      );
-
-      const edit = new vscode.WorkspaceEdit();
-      edit.replace(editor.document.uri, editor.selection, response);
-      await vscode.workspace.applyEdit(edit);
-
-      vscode.window.showInformationMessage("Code fixed successfully!");
-    } catch (error: any) {
-      vscode.window.showErrorMessage(`Fix error: ${error.message}`);
-    }
-  }
-
-  private async generateCode() {
-    const requirement = await vscode.window.showInputBox({
-      prompt: "Describe what code you want to generate",
-      placeHolder: "e.g., Generate a React component for a todo list",
-    });
-
-    if (!requirement) {
-      return;
-    }
-
-    const prompt = `Generate code for: ${requirement}`;
-
-    try {
-      const response = await this.callQwen3API(prompt);
-      this.showResponse(response, "Generated Code");
-    } catch (error: any) {
-      vscode.window.showErrorMessage(`Generation error: ${error.message}`);
-    }
-  }
-
-  private async searchWorkspace() {
-    const query = await vscode.window.showInputBox({
-      prompt: "Search workspace for",
-      placeHolder: "e.g., function name, variable, pattern",
-    });
-
-    if (!query) {
-      return;
-    }
-
-    try {
-      const files = await vscode.workspace.findFiles(
-        "**/*.{ts,js,py,java,go,cpp,cs,rb}",
-        "**/node_modules/**"
-      );
-      let results = "";
-
-      for (const file of files) {
-        try {
-          const doc = await vscode.workspace.openTextDocument(file);
-          const content = doc.getText();
-
-          if (content.toLowerCase().includes(query.toLowerCase())) {
-            const matches = content.match(new RegExp(query, "gi"));
-            results += `\nFile: ${file.path}\nMatches: ${
-              matches?.length || 0
-            }\nPreview: ${content.substring(0, 200)}...\n`;
-          }
-        } catch (error) {
-          continue; // Skip unreadable files
-        }
-      }
-
-      if (results) {
-        this.showResponse(results, "Search Results");
-      } else {
-        vscode.window.showInformationMessage(`No matches found for: ${query}`);
-      }
-    } catch (error: any) {
-      vscode.window.showErrorMessage(`Search error: ${error.message}`);
-    }
-  }
-
-  // Feature 6: Webview Dashboard Interface
   private showDashboard() {
     const panel = vscode.window.createWebviewPanel(
       "qwen3Dashboard",
@@ -791,7 +698,9 @@ export class Qwen3Extension {
                 <div class="response">${response.replace(/\n/g, "<br>")}</div>
                 <script>
                     function copyToClipboard() {
-                        navigator.clipboard.writeText(\`${response}\`);
+                        navigator.clipboard.writeText(\`${response
+                          .replace(/\\/g, "\\\\")
+                          .replace(/\`/g, "\\`")}\`);
                         document.querySelector('button').textContent = 'Copied!';
                         setTimeout(() => {
                             document.querySelector('button').textContent = 'Copy';
@@ -801,12 +710,16 @@ export class Qwen3Extension {
                     function insertCode() {
                         // This would insert code into the active editor
                         const vscode = acquireVsCodeApi();
-                        vscode.postMessage({ command: 'insertCode', content: \`${response}\` });
+                        vscode.postMessage({ command: 'insertCode', content: \`${response
+                          .replace(/\\/g, "\\\\")
+                          .replace(/\`/g, "\\`")}\` });
                     }
                     
                     function applyEdit() {
                         const vscode = acquireVsCodeApi();
-                        vscode.postMessage({ command: 'applyEdit', content: \`${response}\` });
+                        vscode.postMessage({ command: 'applyEdit', content: \`${response
+                          .replace(/\\/g, "\\\\")
+                          .replace(/\`/g, "\\`")}\` });
                     }
                 </script>
             </body>
@@ -814,32 +727,35 @@ export class Qwen3Extension {
         `;
   }
 
-  private updateStatusBar() {
-    const statusBarItem = vscode.window.createStatusBarItem(
-      vscode.StatusBarAlignment.Right,
-      100
-    );
-    statusBarItem.text = "$(zap) Qwen3 Ready";
-    statusBarItem.tooltip = "Qwen3 Coder Assistant Active";
-    statusBarItem.command = "qwen3-coder.showDashboard";
-    statusBarItem.show();
+  private showWelcomeMessage() {
+    const message =
+      "Welcome to Qwen3 Coder! Your AI coding assistant is ready.";
+    const setupAction = "Configure API Key";
+
+    vscode.window
+      .showInformationMessage(message, setupAction)
+      .then((selection) => {
+        if (selection === setupAction) {
+          vscode.commands.executeCommand(
+            "workbench.action.openSettings",
+            "qwen3.apiKey"
+          );
+        }
+      });
+  }
+
+  private log(message: string) {
+    if (vscode.workspace.getConfiguration().get("qwen3.enableLogging", false)) {
+      this.logger.appendLine(`[${new Date().toISOString()}] ${message}`);
+    }
   }
 }
 
-// This method is called when your extension is activated
-// Your extension is activated the very first time the command is executed
+// Activation function
 export function activate(context: vscode.ExtensionContext) {
-  // Use the console to output diagnostic information (console.log) and errors (console.error)
-  // This line of code will only be executed once when your extension is activated
-  console.log("Congratulations, your extension Qwen3 Code is now active!");
-
-  // The command has been defined in the package.json file
-  // Now provide the implementation of the command with registerCommand
-  // The commandId parameter must match the command field in package.json
-
+  console.log("Qwen3 Coder extension activated");
   const extension = new Qwen3Extension(context);
   extension.activate();
 }
 
-// This method is called when your extension is deactivated
 export function deactivate() {}

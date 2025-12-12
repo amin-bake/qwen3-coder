@@ -4,7 +4,6 @@ import { AIService } from "./aiService";
 export class InlineCompletionProvider
   implements vscode.InlineCompletionItemProvider
 {
-  private debounceTimer?: NodeJS.Timeout;
   private lastCompletionTime = 0;
   private minTimeBetweenCompletions = 2000; // 2 seconds
 
@@ -19,73 +18,96 @@ export class InlineCompletionProvider
     context: vscode.InlineCompletionContext,
     token: vscode.CancellationToken
   ): Promise<vscode.InlineCompletionItem[] | undefined> {
-    // Check if we should throttle
+    // Check rate limiting
     const now = Date.now();
     if (now - this.lastCompletionTime < this.minTimeBetweenCompletions) {
       return undefined;
     }
 
-    // Check if inline completions are enabled
+    // Check if enabled in settings
     const config = vscode.workspace.getConfiguration("qwen3");
     if (!config.get("enableInlineCompletions", false)) {
       return undefined;
     }
 
-    // Don't provide completions in certain contexts
-    if (context.triggerKind === vscode.InlineCompletionTriggerKind.Automatic) {
-      const line = document.lineAt(position.line);
-      const textBeforeCursor = line.text.substring(0, position.character);
+    // Skip in certain contexts
+    if (context.selectedCompletionInfo) {
+      return undefined; // Don't override existing selections
+    }
 
-      // Skip if line is very short or just whitespace
-      if (textBeforeCursor.trim().length < 3) {
-        return undefined;
-      }
+    const line = document.lineAt(position.line);
+    const textBeforeCursor = line.text.substring(0, position.character).trim();
+
+    // Skip for very short prefixes
+    if (textBeforeCursor.length < 2) {
+      return undefined;
     }
 
     try {
       this.lastCompletionTime = now;
 
-      // Get context
-      const precedingText = this.getPrecedingText(document, position);
-      const followingText = this.getFollowingText(document, position);
+      const precedingText = this.getPrecedingText(document, position, 10);
+      const followingText = this.getFollowingText(document, position, 2);
 
-      // Build prompt
       const prompt = this.buildCompletionPrompt(
-        document,
+        document.languageId,
         precedingText,
         followingText
       );
 
-      // Get completion from AI
-      const completion = await this.aiService.sendMessage(prompt, {
-        conversationHistory: [
+      // Get completion with shorter timeout for inline suggestions
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 3000);
+
+      try {
+        const completion = await this.aiService.sendMessage(
+          prompt,
           {
-            role: "system",
-            content:
-              "You are a code completion assistant. Provide only the completion text without explanations or markdown. Be concise and contextual.",
+            conversationHistory: [
+              {
+                role: "system",
+                content:
+                  "You are a code completion assistant. Provide ONLY the completion text without explanations, markdown, or additional text. Be concise and contextual.",
+              },
+            ],
           },
-        ],
-      });
+          {
+            signal: controller.signal,
+            onToken: () => {}, // No streaming for inline completions
+            onComplete: () => {},
+            onError: (error) =>
+              console.error("Inline completion error:", error),
+          }
+        );
 
-      if (!completion || token.isCancellationRequested) {
-        return undefined;
+        if (token.isCancellationRequested || !completion) {
+          return undefined;
+        }
+
+        const cleanedCompletion = this.cleanCompletion(
+          completion,
+          textBeforeCursor
+        );
+        if (
+          !cleanedCompletion ||
+          cleanedCompletion.trim() === textBeforeCursor
+        ) {
+          return undefined;
+        }
+
+        return [
+          new vscode.InlineCompletionItem(
+            cleanedCompletion,
+            new vscode.Range(position, position)
+          ),
+        ];
+      } finally {
+        clearTimeout(timeoutId);
       }
-
-      // Clean up the completion
-      const cleanedCompletion = this.cleanCompletion(completion);
-
-      if (!cleanedCompletion) {
-        return undefined;
-      }
-
-      return [
-        new vscode.InlineCompletionItem(
-          cleanedCompletion,
-          new vscode.Range(position, position)
-        ),
-      ];
     } catch (error) {
-      console.error("Inline completion error:", error);
+      if (!(error instanceof Error && error.name === "AbortError")) {
+        console.error("Inline completion failed:", error);
+      }
       return undefined;
     }
   }
@@ -93,7 +115,7 @@ export class InlineCompletionProvider
   private getPrecedingText(
     document: vscode.TextDocument,
     position: vscode.Position,
-    maxLines: number = 20
+    maxLines: number
   ): string {
     const startLine = Math.max(0, position.line - maxLines);
     const range = new vscode.Range(
@@ -108,7 +130,7 @@ export class InlineCompletionProvider
   private getFollowingText(
     document: vscode.TextDocument,
     position: vscode.Position,
-    maxLines: number = 5
+    maxLines: number
   ): string {
     const endLine = Math.min(document.lineCount - 1, position.line + maxLines);
     const range = new vscode.Range(
@@ -121,52 +143,87 @@ export class InlineCompletionProvider
   }
 
   private buildCompletionPrompt(
-    document: vscode.TextDocument,
+    languageId: string,
     precedingText: string,
     followingText: string
   ): string {
-    return `Complete the following ${document.languageId} code. Provide only the completion text that should come after the cursor position.
+    return `Complete the following ${languageId} code. Return ONLY the completion text that should come after the cursor.
 
-Preceding code:
-\`\`\`${document.languageId}
+Code context:
+\`\`\`${languageId}
 ${precedingText}
+${followingText ? "[cursor]" + followingText : ""}
 \`\`\`
 
-Following code:
-\`\`\`${document.languageId}
-${followingText}
-\`\`\`
-
-Provide only the completion text, no explanations:`;
+Completion text (ONLY the text to insert after cursor, nothing else):`;
   }
 
-  private cleanCompletion(completion: string): string {
-    // Remove markdown code blocks
-    let cleaned = completion.replace(/```[\s\S]*?```/g, "");
+  private cleanCompletion(completion: string, prefix: string): string {
+    // Remove any markdown formatting
+    let cleaned = completion
+      .replace(/```[\s\S]*?```/g, "") // Remove code blocks
+      .replace(/^[\s\S]*?```[\s\S]*?\n/, "") // Remove starting code block markers
+      .replace(/```.*$/g, "") // Remove ending code block markers
+      .replace(/^.*?```[\s\S]*?\n/, "") // Remove any remaining code block markers
+      .trim();
 
-    // Remove leading/trailing whitespace
-    cleaned = cleaned.trim();
+    // Remove common prefixes that might be duplicated
+    const commonPrefixes = [
+      "```",
+      "python",
+      "javascript",
+      "typescript",
+      "java",
+      "go",
+      "cpp",
+      "csharp",
+      "ruby",
+      "php",
+      "function",
+      "const",
+      "let",
+      "var",
+      "class",
+      "def",
+      "import",
+      "require",
+      "{",
+      "(",
+      "[",
+      ":",
+      ";",
+    ];
 
-    // If it starts with code markers, try to extract
-    if (cleaned.includes("```")) {
-      const match = cleaned.match(/```(?:\w+)?\n([\s\S]*?)```/);
-      if (match) {
-        cleaned = match[1].trim();
+    for (const prefix of commonPrefixes) {
+      if (cleaned.startsWith(prefix)) {
+        cleaned = cleaned.substring(prefix.length).trim();
       }
     }
 
-    // Limit to reasonable length
-    const maxLength = 500;
-    if (cleaned.length > maxLength) {
-      // Try to cut at a newline
-      const cutPoint = cleaned.lastIndexOf("\n", maxLength);
-      if (cutPoint > 0) {
-        cleaned = cleaned.substring(0, cutPoint);
-      } else {
-        cleaned = cleaned.substring(0, maxLength);
-      }
+    // Remove any explanations or additional text
+    const explanationPatterns = [
+      /Here's the completion:/i,
+      /The completion is:/i,
+      /I would complete this as:/i,
+      /Completion:/i,
+      /^Sure[\s\S]*?\n/,
+      /^Certainly[\s\S]*?\n/,
+      /^The code should be:/i,
+      /^You can complete it as:/i,
+    ];
+
+    for (const pattern of explanationPatterns) {
+      cleaned = cleaned.replace(pattern, "").trim();
     }
 
-    return cleaned;
+    // Remove any text after newlines (only want the immediate completion)
+    const firstLine = cleaned.split("\n")[0].trim();
+
+    // If the completion starts with the same text as our prefix, remove the duplicate
+    if (firstLine.startsWith(prefix) && prefix.length > 0) {
+      return firstLine.substring(prefix.length).trim();
+    }
+
+    return firstLine;
   }
 }

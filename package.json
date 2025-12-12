@@ -47,6 +47,7 @@
     "views": {
       "qwen3-coder": [
         {
+          "icon": "$(hubot)",
           "type": "webview",
           "id": "qwen3-coder.chatView",
           "name": "Chat",
@@ -136,9 +137,10 @@
           "type": "string",
           "default": "qwen/qwen3-coder:free",
           "enum": [
-            "qwen/qwen3-coder:free"
+            "qwen/qwen3-coder:free",
+            "tngtech/tng-r1t-chimera:free"
           ],
-          "description": "Qwen3 model to use"
+          "description": "model to use"
         },
         "qwen3.temperature": {
           "type": "number",
@@ -230,12 +232,12 @@
     "esbuild": "^0.27.1",
     "eslint": "^9.39.1",
     "npm-run-all": "^4.1.5",
+    "rimraf": "^3.0.2",
     "typescript": "^5.9.3",
-    "typescript-eslint": "^8.48.1",
-    "rimraf": "^3.0.2"
+    "typescript-eslint": "^8.48.1"
   },
   "dependencies": {
     "axios": "^1.6.0",
-    "lru-cache": "^7.18.3"
+    "lru-cache": "^11.2.4"
   }
 }

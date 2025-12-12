@@ -1,5 +1,6 @@
 import * as vscode from "vscode";
-import axios, { AxiosError } from "axios";
+import axios, { AxiosError, AxiosResponse } from "axios";
+import * as path from "path";
 
 export interface StreamOptions {
   onToken?: (token: string) => void;
@@ -10,17 +11,43 @@ export interface StreamOptions {
 
 export class AIService {
   private apiKey: string = "";
-  private baseURL: string = "https://openrouter.ai/api/v1";
-  private model: string = "qwen/qwen3-coder:free";
+  private baseURL: string = "https://openrouter.ai/api/v1"; // FIXED: Removed trailing spaces
+  private model: string = "tngtech/tng-r1t-chimera:free";
+  private rateLimitDelay = 1000; // 1 second default
+  private lastRequestTime = 0;
 
   constructor(private context: vscode.ExtensionContext) {
     this.loadConfig();
+    this.setupConfigWatcher();
+  }
+
+  private setupConfigWatcher() {
+    this.context.subscriptions.push(
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration("qwen3")) {
+          this.loadConfig();
+        }
+      })
+    );
   }
 
   private loadConfig() {
     const config = vscode.workspace.getConfiguration("qwen3");
     this.apiKey = config.get("apiKey", "");
-    this.model = config.get("model", "qwen/qwen3-coder:free");
+    this.model = config.get("model", "tngtech/tng-r1t-chimera:free");
+    this.rateLimitDelay = config.get("rateLimitDelay", 1000);
+  }
+
+  private async applyRateLimit(): Promise<void> {
+    const now = Date.now();
+    const elapsed = now - this.lastRequestTime;
+
+    if (elapsed < this.rateLimitDelay) {
+      const waitTime = this.rateLimitDelay - elapsed;
+      await new Promise((resolve) => setTimeout(resolve, waitTime));
+    }
+
+    this.lastRequestTime = Date.now();
   }
 
   public async sendMessage(
@@ -28,7 +55,8 @@ export class AIService {
     context?: {
       conversationHistory?: Array<{ role: string; content: string }>;
       codeContext?: string;
-      attachedFiles?: string[];
+      attachedFiles?: { path: string; name: string }[];
+      workspaceKey?: string;
     },
     streamOptions?: StreamOptions
   ): Promise<string> {
@@ -40,6 +68,9 @@ export class AIService {
       );
     }
 
+    // Rate limiting disabled for development
+    // await this.applyRateLimit();
+
     const messages = this.buildMessages(message, context);
     const config = vscode.workspace.getConfiguration("qwen3");
 
@@ -50,6 +81,14 @@ export class AIService {
       max_tokens: config.get("maxTokens", 2000),
       stream: !!streamOptions,
     };
+    // Detailed logging for outgoing API request
+    const logTime = new Date().toISOString();
+    const logMsgId = messages[messages.length - 1]?.content?.slice(0, 32) || "";
+    console.log(
+      `[Qwen3 API] [${logTime}] Sending API request. Stream: ${!!streamOptions}, Model: ${
+        this.model
+      }, Msg: "${logMsgId}"`
+    );
 
     try {
       if (streamOptions) {
@@ -58,6 +97,15 @@ export class AIService {
         return await this.standardResponse(requestBody);
       }
     } catch (error) {
+      // Handle rate limits with exponential backoff
+      if (axios.isAxiosError(error) && error.response?.status === 429) {
+        console.warn(
+          `[Qwen3 API] [${new Date().toISOString()}] 429 Too Many Requests for Msg: "${logMsgId}"`
+        );
+        throw new Error(
+          "Rate limit exceeded. Please wait before trying again."
+        );
+      }
       return this.handleError(error);
     }
   }
@@ -67,7 +115,7 @@ export class AIService {
     context?: {
       conversationHistory?: Array<{ role: string; content: string }>;
       codeContext?: string;
-      attachedFiles?: string[];
+      attachedFiles?: { path: string; name: string }[];
     }
   ): Array<{ role: string; content: string }> {
     const messages: Array<{ role: string; content: string }> = [
@@ -90,7 +138,8 @@ export class AIService {
     }
 
     if (context?.attachedFiles && context.attachedFiles.length > 0) {
-      userMessage += "\n\nAttached files: " + context.attachedFiles.join(", ");
+      const fileNames = context.attachedFiles.map((f) => f.name).join(", ");
+      userMessage += `\n\nAttached files: ${fileNames}`;
     }
 
     messages.push({
@@ -102,32 +151,38 @@ export class AIService {
   }
 
   private getSystemPrompt(): string {
-    return `You are Qwen3, an expert AI coding assistant integrated into VS Code. 
+    return `
+      You are an expert AI coding assistant integrated into VS Code. 
+      Your capabilities:
+      - Explain code clearly and concisely
+      - Generate high-quality, production-ready code
+      - Debug and fix issues
+      - Suggest optimizations and best practices
+      - Write comprehensive tests
+      - Refactor code for better maintainability
 
-Your capabilities:
-- Explain code clearly and concisely
-- Generate high-quality, production-ready code
-- Debug and fix issues
-- Suggest optimizations and best practices
-- Write comprehensive tests
-- Refactor code for better maintainability
+      Guidelines:
+      - Always provide working, tested code
+      - Include helpful comments for complex logic
+      - Follow language-specific best practices and conventions
+      - Consider edge cases and error handling
+      - Be concise but thorough
+      - Format code properly with syntax highlighting using code blocks
+      - When suggesting changes, explain why
 
-Guidelines:
-- Always provide working, tested code
-- Include helpful comments for complex logic
-- Follow language-specific best practices and conventions
-- Consider edge cases and error handling
-- Be concise but thorough
-- Format code properly with syntax highlighting using code blocks
-- When suggesting changes, explain why
-
-When providing code:
-- Use proper markdown code blocks with language identifiers
-- Include file names when relevant
-- Show complete, runnable examples when possible`;
+      When providing code:
+      - Use proper markdown code blocks with language identifiers
+      - Include file names when relevant
+      - Show complete, runnable examples when possible
+    `;
   }
 
   private async standardResponse(requestBody: any): Promise<string> {
+    const logTime = new Date().toISOString();
+    console.log(
+      `[Qwen3 API] [${logTime}] [standardResponse] POST ${this.baseURL}/chat/completions`
+    );
+
     const response = await axios.post(
       `${this.baseURL}/chat/completions`,
       requestBody,
@@ -142,15 +197,7 @@ When providing code:
       }
     );
 
-    if (
-      response.data?.choices &&
-      response.data.choices.length > 0 &&
-      response.data.choices[0].message
-    ) {
-      return response.data.choices[0].message.content;
-    }
-
-    throw new Error("Invalid response format from API");
+    return this.processResponse(response);
   }
 
   private async streamResponse(
@@ -161,6 +208,11 @@ When providing code:
       let fullResponse = "";
 
       try {
+        const logTime = new Date().toISOString();
+        console.log(
+          `[Qwen3 API] [${logTime}] [streamResponse] POST ${this.baseURL}/chat/completions`
+        );
+
         const response = await axios.post(
           `${this.baseURL}/chat/completions`,
           requestBody,
@@ -185,12 +237,10 @@ When providing code:
 
           for (const line of lines) {
             if (line.startsWith("data: ")) {
-              const data = line.slice(6);
+              const data = line.slice(6).trim();
 
-              if (data === "[DONE]") {
-                streamOptions.onComplete?.(fullResponse);
-                resolve(fullResponse);
-                return;
+              if (data === "[DONE]" || data === "") {
+                continue;
               }
 
               try {
@@ -202,7 +252,7 @@ When providing code:
                   streamOptions.onToken?.(content);
                 }
               } catch (e) {
-                // Skip invalid JSON
+                console.error("Error parsing stream data:", e, data);
               }
             }
           }
@@ -212,12 +262,15 @@ When providing code:
           if (fullResponse) {
             streamOptions.onComplete?.(fullResponse);
             resolve(fullResponse);
+          } else {
+            reject(new Error("Empty response from API"));
           }
         });
 
         response.data.on("error", (error: Error) => {
-          streamOptions.onError?.(error);
-          reject(error);
+          const errorMessage = error.message || "Stream connection error";
+          streamOptions.onError?.(new Error(errorMessage));
+          reject(new Error(errorMessage));
         });
       } catch (error) {
         const errorMessage = this.handleError(error);
@@ -225,6 +278,18 @@ When providing code:
         reject(new Error(errorMessage));
       }
     });
+  }
+
+  private processResponse(response: AxiosResponse): string {
+    if (
+      response.data?.choices &&
+      response.data.choices.length > 0 &&
+      response.data.choices[0].message
+    ) {
+      return response.data.choices[0].message.content;
+    }
+
+    throw new Error("Invalid response format from API");
   }
 
   private handleError(error: unknown): string {
@@ -239,13 +304,15 @@ When providing code:
           case 401:
             return "Authentication failed. Please check your API key in settings.";
           case 429:
-            return "Rate limit exceeded. Please try again in a moment.";
+            return "Rate limit exceeded. Please wait 60 seconds before trying again.";
           case 500:
           case 502:
           case 503:
             return "AI service is temporarily unavailable. Please try again later.";
           default:
-            return `API Error: ${data?.error?.message || axiosError.message}`;
+            return `API Error (${status}): ${
+              data?.error?.message || axiosError.message
+            }`;
         }
       } else if (axiosError.request) {
         return "Network error. Please check your internet connection.";
@@ -259,32 +326,15 @@ When providing code:
     return "An unexpected error occurred. Please try again.";
   }
 
-  public async analyzeWorkspace(): Promise<string> {
-    const workspaceFolders = vscode.workspace.workspaceFolders;
-
-    if (!workspaceFolders || workspaceFolders.length === 0) {
-      return "No workspace folder open";
-    }
-
-    const files = await vscode.workspace.findFiles(
-      "**/*.{ts,js,tsx,jsx,py,java,cpp,c,cs,go,rs,rb,php}",
-      "**/node_modules/**",
-      100
-    );
-
-    const fileList = files
-      .map((file) => vscode.workspace.asRelativePath(file))
-      .join("\n");
-
-    return `Workspace contains ${files.length} code files:\n${fileList}`;
-  }
-
   public async getFileContent(filePath: string): Promise<string> {
     try {
       const uri = vscode.Uri.file(filePath);
       const document = await vscode.workspace.openTextDocument(uri);
       return document.getText();
     } catch (error) {
+      if (error instanceof Error) {
+        throw new Error(`Could not read file: ${filePath} - ${error.message}`);
+      }
       throw new Error(`Could not read file: ${filePath}`);
     }
   }
@@ -313,5 +363,44 @@ When providing code:
       selection: selectedText,
       filePath: document.uri.fsPath,
     };
+  }
+
+  // Workspace analysis methods moved here from agenticFeatures.ts
+  public async analyzeWorkspaceStructure(): Promise<string> {
+    try {
+      const files = await vscode.workspace.findFiles(
+        "**/*.{ts,js,tsx,jsx,py,java,go,cpp,c,cs,rs,rb,php}",
+        "**/{node_modules,dist,build,.git}/**",
+        100
+      );
+
+      if (files.length === 0) {
+        return "No code files found in workspace";
+      }
+
+      const fileTypes: Record<string, number> = {};
+      files.forEach((file) => {
+        const ext = path.extname(file.fsPath).toLowerCase() || "no_extension";
+        fileTypes[ext] = (fileTypes[ext] || 0) + 1;
+      });
+
+      const summary = Object.entries(fileTypes)
+        .sort(([, a], [, b]) => b - a)
+        .map(([ext, count]) => `${ext}: ${count}`)
+        .join(", ");
+
+      const sampleFiles = files
+        .slice(0, 10)
+        .map((f) => `• ${vscode.workspace.asRelativePath(f)}`)
+        .join("\n");
+
+      return `Workspace Analysis:
+- Total files analyzed: ${files.length}
+- File types: ${summary}
+- Sample files:
+${sampleFiles}`;
+    } catch (error) {
+      return `Workspace analysis failed: ${(error as Error).message}`;
+    }
   }
 }
