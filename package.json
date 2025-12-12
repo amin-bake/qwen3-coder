@@ -1,31 +1,128 @@
 {
   "name": "qwen3-coder",
-  "displayName": "qwen3-coder-extension",
-  "description": "AI-powered coding assistant using Qwen3-Coder",
-  "version": "0.0.1",
+  "displayName": "Qwen3 Coder Assistant",
+  "description": "Production-grade AI coding assistant with interactive chat, context-aware suggestions, and intelligent code analysis",
+  "version": "0.1.0",
+  "publisher": "amin-bake",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/amin-bake/qwen3-coder.git"
+  },
+  "bugs": {
+    "url": "https://github.com/amin-bake/qwen3-coder/issues"
+  },
+  "homepage": "https://github.com/amin-bake/qwen3-coder#readme",
+  "license": "MIT",
+  "keywords": [
+    "ai",
+    "copilot",
+    "code-assistant",
+    "qwen3",
+    "chat",
+    "code-completion",
+    "code-generation",
+    "artificial-intelligence"
+  ],
   "engines": {
     "vscode": "^1.106.1"
   },
   "categories": [
+    "AI",
+    "Machine Learning",
+    "Programming Languages",
+    "Snippets",
     "Other"
   ],
   "main": "./dist/extension.js",
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "qwen3-coder",
+          "title": "Qwen3 Assistant",
+          "icon": "$(hubot)"
+        }
+      ]
+    },
+    "views": {
+      "qwen3-coder": [
+        {
+          "icon": "$(hubot)",
+          "type": "webview",
+          "id": "qwen3-coder.chatView",
+          "name": "Chat",
+          "contextualTitle": "Qwen3 Chat"
+        }
+      ]
+    },
     "commands": [
       {
-        "command": "qwen3-coder.startAssistant",
-        "title": "Start Qwen3 Assistant"
+        "command": "qwen3-coder.openChat",
+        "title": "Open Chat",
+        "category": "Qwen3",
+        "icon": "$(comment-discussion)"
       },
       {
         "command": "qwen3-coder.askQuestion",
-        "title": "Ask Qwen3 Coder a Question"
+        "title": "Ask Qwen3 a Question",
+        "category": "Qwen3"
+      },
+      {
+        "command": "qwen3-coder.inlineSuggest",
+        "title": "Get Inline Suggestion",
+        "category": "Qwen3"
+      },
+      {
+        "command": "qwen3-coder.explainCode",
+        "title": "Explain Selected Code",
+        "category": "Qwen3"
+      },
+      {
+        "command": "qwen3-coder.fixCode",
+        "title": "Fix Selected Code",
+        "category": "Qwen3"
+      },
+      {
+        "command": "qwen3-coder.generateCode",
+        "title": "Generate Code",
+        "category": "Qwen3"
+      },
+      {
+        "command": "qwen3-coder.searchWorkspace",
+        "title": "Search Workspace",
+        "category": "Qwen3"
+      },
+      {
+        "command": "qwen3-coder.runTerminalCommand",
+        "title": "Run Terminal Command via Qwen3",
+        "category": "Qwen3"
+      },
+      {
+        "command": "qwen3-coder.showDashboard",
+        "title": "Show Qwen3 Dashboard",
+        "category": "Qwen3"
       }
     ],
     "keybindings": [
       {
-        "command": "qwen3-cline.askQuestion",
+        "command": "qwen3-coder.openChat",
+        "key": "ctrl+shift+q",
+        "mac": "cmd+shift+q"
+      },
+      {
+        "command": "qwen3-coder.askQuestion",
         "key": "ctrl+shift+a",
         "mac": "cmd+shift+a"
+      },
+      {
+        "command": "qwen3-coder.inlineSuggest",
+        "key": "ctrl+shift+i",
+        "mac": "cmd+shift+i"
+      },
+      {
+        "command": "qwen3-coder.explainCode",
+        "key": "ctrl+shift+e",
+        "mac": "cmd+shift+e"
       }
     ],
     "configuration": {
@@ -40,11 +137,75 @@
           "type": "string",
           "default": "qwen/qwen3-coder:free",
           "enum": [
-            "qwen/qwen3-coder:free"
+            "qwen/qwen3-coder:free",
+            "tngtech/tng-r1t-chimera:free"
           ],
-          "description": "Qwen3 model to use for code generation."
+          "description": "model to use"
+        },
+        "qwen3.temperature": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2,
+          "default": 0.7,
+          "description": "Temperature for model responses (higher = more creative)"
+        },
+        "qwen3.maxTokens": {
+          "type": "number",
+          "minimum": 100,
+          "maximum": 4096,
+          "default": 2000,
+          "description": "Maximum tokens in response"
+        },
+        "qwen3.contextWindow": {
+          "type": "number",
+          "default": 5,
+          "description": "Number of files to include in multi-file context"
+        },
+        "qwen3.enableLogging": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable detailed logging for debugging"
+        },
+        "qwen3.rateLimitDelay": {
+          "type": "number",
+          "default": 1000,
+          "description": "Delay between API calls in milliseconds to avoid rate limits"
+        },
+        "qwen3.cacheEnabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Enable caching of responses"
+        },
+        "qwen3.cacheTTL": {
+          "type": "number",
+          "default": 300,
+          "description": "Cache time-to-live in seconds"
+        },
+        "qwen3.enableInlineCompletions": {
+          "type": "boolean",
+          "default": false,
+          "description": "Enable automatic inline code completions as you type (experimental)"
         }
       }
+    },
+    "menus": {
+      "editor/context": [
+        {
+          "when": "resourceLangId == javascript || resourceLangId == typescript || resourceLangId == python || resourceLangId == java || resourceLangId == cpp || resourceLangId == go",
+          "command": "qwen3-coder.explainCode",
+          "group": "qwen3@1"
+        },
+        {
+          "when": "resourceLangId == javascript || resourceLangId == typescript || resourceLangId == python || resourceLangId == java || resourceLangId == cpp || resourceLangId == go",
+          "command": "qwen3-coder.fixCode",
+          "group": "qwen3@2"
+        },
+        {
+          "when": "resourceLangId == javascript || resourceLangId == typescript || resourceLangId == python || resourceLangId == java || resourceLangId == cpp || resourceLangId == go",
+          "command": "qwen3-coder.inlineSuggest",
+          "group": "qwen3@3"
+        }
+      ]
     }
   },
   "scripts": {
@@ -54,6 +215,7 @@
     "watch:esbuild": "node esbuild.js --watch",
     "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
     "package": "npm run check-types && npm run lint && node esbuild.js --production",
+    "clean": "rimraf out",
     "compile-tests": "tsc -p . --outDir out",
     "watch-tests": "tsc -p . -w --outDir out",
     "pretest": "npm run compile-tests && npm run compile && npm run lint",
@@ -70,10 +232,12 @@
     "esbuild": "^0.27.1",
     "eslint": "^9.39.1",
     "npm-run-all": "^4.1.5",
+    "rimraf": "^3.0.2",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.48.1"
   },
   "dependencies": {
-    "axios": "^1.13.2"
+    "axios": "^1.6.0",
+    "lru-cache": "^11.2.4"
   }
 }
