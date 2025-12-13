@@ -1,37 +1,14 @@
 import * as vscode from "vscode";
 import * as path from "path";
 import * as crypto from "crypto";
-
-export interface ChatMessage {
-  id: string;
-  role: "user" | "assistant";
-  content: string;
-  timestamp: number;
-  codeBlocks?: CodeBlock[];
-  attachedFiles?: { path: string; name: string }[];
-  status: "sending" | "delivered" | "error";
-  reactions?: Record<string, number>;
-}
-
-export interface CodeBlock {
-  language: string;
-  code: string;
-  fileName?: string;
-  startLine?: number;
-  endLine?: number;
-  collapsed?: boolean;
-  checksum?: string;
-  lineNumbers?: boolean;
-}
+import { ChatStateManager, ChatMessage, CodeBlock } from "./stateManager";
 
 export class ChatPanelProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = "qwen3-coder.chatView";
   private _view?: vscode.WebviewView;
-  private _messages: ChatMessage[] = [];
   private _disposables: vscode.Disposable[] = [];
-  private _workspaceKey: string = "";
-  private _isProcessing = false;
-  private _lastVisibleState: boolean = false;
+  private _stateManager: ChatStateManager;
+  private _stateUnsubscribe?: () => void;
 
   constructor(
     private readonly context: vscode.ExtensionContext,
@@ -40,8 +17,39 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
       attachedFiles?: { path: string; name: string }[]
     ) => Promise<string>
   ) {
-    this.updateWorkspaceKey();
+    this._stateManager = new ChatStateManager(context);
+    this.setupStateListeners();
+    this.initializeState();
     this.setupEventListeners();
+  }
+
+  private setupStateListeners(): void {
+    this._stateUnsubscribe = this._stateManager.subscribe((state) => {
+      // Auto-update webview when state changes
+      if (this._view?.visible) {
+        this.updateWebview();
+      }
+
+      // Log state changes for debugging
+      console.log("State updated:", {
+        messageCount: state.messages.length,
+        isProcessing: state.isProcessing,
+        workspaceKey: state.workspaceKey,
+        error: state.error,
+      });
+    });
+  }
+
+  private initializeState(): void {
+    try {
+      const workspaceKey = this.getWorkspaceKey();
+      this._stateManager.setWorkspaceKey(workspaceKey);
+      this._stateManager.setInitialized(true);
+      console.log("State manager initialized for workspace:", workspaceKey);
+    } catch (error) {
+      console.error("Failed to initialize state:", error);
+      this._stateManager.setError("Failed to initialize chat state");
+    }
   }
 
   private setupEventListeners() {
@@ -65,14 +73,7 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
   private updateWorkspaceKey() {
     try {
       const newKey = this.getWorkspaceKey();
-      if (newKey === this._workspaceKey) {
-        return;
-      }
-
-      this._workspaceKey = newKey;
-      console.log(`Workspace key updated to: ${this._workspaceKey}`);
-      this.loadConversationHistory();
-      this.updateWebview();
+      this._stateManager.setWorkspaceKey(newKey);
     } catch (error) {
       console.error("Error updating workspace key:", error);
     }
@@ -101,7 +102,7 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
   ) {
     try {
       this._view = webviewView;
-      this._lastVisibleState = webviewView.visible;
+      this._stateManager.setVisibility(webviewView.visible);
 
       webviewView.webview.options = {
         enableScripts: true,
@@ -115,13 +116,15 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
       this._disposables.push(
         webviewView.onDidChangeVisibility(() => {
           try {
-            if (webviewView.visible && !this._lastVisibleState) {
+            const wasVisible = this._stateManager.state.lastVisibleState;
+            this._stateManager.setVisibility(webviewView.visible);
+
+            if (webviewView.visible && !wasVisible) {
               console.log("Chat panel became visible - restoring state");
               this.updateWorkspaceKey(); // Re-check workspace
-              this.loadConversationHistory(); // Reload history
+              // State manager will auto-reload history when workspace changes
               this.updateWebview(); // Refresh UI
             }
-            this._lastVisibleState = webviewView.visible;
           } catch (error) {
             console.error("Error handling visibility change:", error);
           }
@@ -147,11 +150,10 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
       switch (message.type) {
         case "initialized":
           console.log("Webview initialized - sending full state");
-          this.loadConversationHistory();
           this.updateWebview();
           break;
         case "sendMessage":
-          if (this._isProcessing) {
+          if (this._stateManager.state.isProcessing) {
             console.log("Ignoring send message - already processing");
             return;
           }
@@ -217,7 +219,7 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
       return;
     }
 
-    this._isProcessing = true;
+    this._stateManager.setProcessing(true);
     const userMessage: ChatMessage = {
       id: id || crypto.randomUUID(),
       role: "user",
@@ -227,8 +229,7 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
       status: "sending",
     };
 
-    this._messages.push(userMessage);
-    this.saveConversationHistory();
+    this._stateManager.addMessage(userMessage);
     this.sendToWebview({ type: "messageAdded", message: userMessage });
     console.log("User message added:", userMessage.id);
 
@@ -249,8 +250,7 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
         status: "delivered",
       };
 
-      this._messages.push(assistantMessage);
-      this.saveConversationHistory();
+      this._stateManager.addMessage(assistantMessage);
       this.sendToWebview({ type: "messageAdded", message: assistantMessage });
       console.log("Assistant message added:", assistantMessage.id);
     } catch (error) {
@@ -263,11 +263,11 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
         timestamp: Date.now(),
         status: "error",
       };
-      this._messages.push(errorMessage);
+      this._stateManager.addMessage(errorMessage);
       this.sendToWebview({ type: "messageAdded", message: errorMessage });
       console.error("Error handling message:", error);
     } finally {
-      this._isProcessing = false;
+      this._stateManager.setProcessing(false);
       this.sendToWebview({ type: "typing", isTyping: false });
     }
   }
@@ -382,24 +382,26 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
 
   private async regenerateLastResponse() {
     try {
-      if (this._isProcessing) {
+      if (this._stateManager.state.isProcessing) {
         return;
       }
 
-      const userMessages = this._messages.filter((m) => m.role === "user");
-      if (userMessages.length === 0) {
+      const lastUserMessage = this._stateManager.lastUserMessage;
+      if (!lastUserMessage) {
         vscode.window.showWarningMessage("No messages to regenerate");
         return;
       }
 
-      const lastUserMessage = userMessages[userMessages.length - 1];
-      this._messages = this._messages.slice(
-        0,
-        this._messages.findIndex((m) => m.id === lastUserMessage.id) + 1
+      // Remove all messages after the last user message
+      const messages = this._stateManager.state.messages;
+      const lastUserIndex = messages.findIndex(
+        (m) => m.id === lastUserMessage.id
       );
+      const messagesToKeep = messages.slice(0, lastUserIndex + 1);
 
-      this.saveConversationHistory();
+      this._stateManager.update({ messages: messagesToKeep });
       this.updateWebview();
+
       await this.handleUserMessage(
         lastUserMessage.content,
         lastUserMessage.attachedFiles
@@ -416,11 +418,7 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
 
   private async clearHistory() {
     try {
-      this._messages = [];
-      await this.context.globalState.update(
-        `qwen3-history-${this._workspaceKey}`,
-        []
-      );
+      this._stateManager.clearMessages();
       this.sendToWebview({ type: "clearHistory" });
       vscode.window.showInformationMessage(
         "Chat history cleared for this workspace"
@@ -435,49 +433,19 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  private loadConversationHistory() {
-    try {
-      const storageKey = `qwen3-history-${this._workspaceKey}`;
-      const history = this.context.globalState.get<ChatMessage[]>(
-        storageKey,
-        []
-      );
-      this._messages = history.slice(-100); // Keep last 100 messages
-      console.log(
-        `Loaded ${this._messages.length} messages for workspace: ${this._workspaceKey}`
-      );
-    } catch (error) {
-      console.error("Error loading conversation history:", error);
-      this._messages = [];
-      vscode.window.showWarningMessage("Failed to load chat history");
-    }
-  }
-
-  private saveConversationHistory() {
-    try {
-      const storageKey = `qwen3-history-${this._workspaceKey}`;
-      this.context.globalState.update(storageKey, this._messages.slice(-100));
-      console.log(
-        `Saved ${this._messages.length} messages for workspace: ${this._workspaceKey}`
-      );
-    } catch (error) {
-      console.error("Error saving conversation history:", error);
-      vscode.window.showWarningMessage("Failed to save chat history");
-    }
-  }
-
   private updateWebview() {
     try {
       if (!this._view?.webview) {
         return;
       }
 
+      const state = this._stateManager.state;
       console.log("Sending full state update to webview");
       this.sendToWebview({
         type: "fullStateUpdate",
-        messages: this._messages,
-        workspace: this._workspaceKey,
-        isProcessing: this._isProcessing,
+        messages: state.messages,
+        workspace: state.workspaceKey,
+        isProcessing: state.isProcessing,
       });
     } catch (error) {
       console.error("Error updating webview:", error);
@@ -682,6 +650,9 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
 
   public dispose() {
     this._disposables.forEach((d) => d.dispose());
+    if (this._stateUnsubscribe) {
+      this._stateUnsubscribe();
+    }
     console.log("ChatPanelProvider disposed");
   }
 }
