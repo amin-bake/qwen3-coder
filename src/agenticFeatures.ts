@@ -4,9 +4,11 @@ import * as path from "path";
 
 export class AgenticFeatures {
   private extension: Qwen3Extension;
+  private outputChannel: vscode.OutputChannel;
 
   constructor(extension: Qwen3Extension) {
     this.extension = extension;
+    this.outputChannel = vscode.window.createOutputChannel("Qwen3 Agent");
   }
 
   // Tool 1: Workspace Analysis - Now uses aiService
@@ -55,6 +57,10 @@ export class AgenticFeatures {
     replaceTerm: string,
     filePattern: string = "**/*.{ts,js,py,java,go,cpp,cs,rb}"
   ): Promise<string> {
+    this.outputChannel.show(true);
+    this.outputChannel.appendLine(
+      `Starting find and replace operation..."${searchTerm}" -> "${replaceTerm}"\n`
+    );
     try {
       const files = await vscode.workspace.findFiles(
         filePattern,
@@ -63,14 +69,26 @@ export class AgenticFeatures {
       );
 
       let changes = 0;
+      const modifiedFiles: string[] = [];
       const errors: string[] = [];
 
-      for (const file of files) {
+      for (const [index, file] of files.entries()) {
+        const workspaceFolder = vscode.workspace.getWorkspaceFolder(file);
+        const relativePath = workspaceFolder
+          ? path.relative(workspaceFolder.uri.fsPath, file.fsPath)
+          : file.fsPath;
+        this.outputChannel.appendLine(
+          `[${index + 1}/${files.length}] Processing: ${relativePath}`
+        );
         try {
           const doc = await vscode.workspace.openTextDocument(file);
           const content = doc.getText();
 
           if (content.includes(searchTerm)) {
+            this.outputChannel.appendLine(
+              ` Found occurrences in ${relativePath}`
+            );
+            modifiedFiles.push(relativePath);
             const newContent = content.replace(
               new RegExp(searchTerm, "g"),
               replaceTerm
@@ -88,16 +106,29 @@ export class AgenticFeatures {
 
             await vscode.workspace.applyEdit(edit);
             changes++;
+            modifiedFiles.push(relativePath);
+            this.outputChannel.appendLine(` Updated ${relativePath}\n`);
+          } else {
+            this.outputChannel.appendLine(
+              ` No matches found in ${relativePath}\n`
+            );
           }
         } catch (error) {
-          errors.push(`Failed to process ${file.fsPath}: ${error}`);
+          const errorMessage = `Failed to process ${relativePath}: ${
+            error instanceof Error ? error.message : String(error)
+          }`;
+          this.outputChannel.appendLine(` ${errorMessage}\n`);
+          errors.push(errorMessage);
+          this.outputChannel.appendLine(`Error: ${errorMessage}\n`);
           continue;
         }
       }
 
-      let result = `Replaced "${searchTerm}" with "${replaceTerm}" in ${changes} files.`;
+      let result = `Replaced "${searchTerm}" with "${replaceTerm}" in ${changes} files.\n`;
+      result += `Modified files:\n${modifiedFiles.join("\n")}`;
+
       if (errors.length > 0) {
-        result += `\n\nWarnings (${errors.length} files failed):\n${errors
+        result += `\nWarnings (${errors.length} files failed):\n${errors
           .slice(0, 3)
           .join("\n")}`;
         if (errors.length > 3) {
@@ -105,11 +136,13 @@ export class AgenticFeatures {
         }
       }
 
+      this.outputChannel.appendLine(result);
       return result;
     } catch (error) {
-      return `Find and replace failed: ${
+      const errorMsg = `Find and replace failed: ${
         error instanceof Error ? error.message : String(error)
       }`;
+      return errorMsg;
     }
   }
 }
