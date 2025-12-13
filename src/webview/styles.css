@@ -8,12 +8,84 @@
   --border-radius: 6px;
   --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.1);
   --shadow-md: 0 2px 8px rgba(0, 0, 0, 0.12);
+
+  /* Accessibility: Focus ring variables */
+  --focus-ring-color: var(--vscode-focusBorder, #0078d4);
+  --focus-ring-width: 2px;
+  --focus-ring-style: solid;
+  --focus-ring-offset: 1px;
 }
 
 * {
   margin: 0;
   padding: 0;
   box-sizing: border-box;
+}
+
+/* Accessibility: Screen reader only content */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Accessibility: Focus management */
+*:focus {
+  outline: var(--focus-ring-width) var(--focus-ring-style) var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+/* Accessibility: High contrast mode support */
+@media (prefers-contrast: high) {
+  :root {
+    --focus-ring-width: 3px;
+    --focus-ring-color: var(--vscode-foreground);
+  }
+
+  .message {
+    border: 1px solid var(--vscode-panel-border);
+  }
+
+  .suggestion-card {
+    border: 2px solid var(--vscode-panel-border);
+  }
+}
+
+/* Accessibility: Reduced motion support */
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .typing-indicator {
+    display: none;
+  }
+}
+
+/* Accessibility: Skip links */
+.skip-link {
+  position: absolute;
+  top: -40px;
+  left: 6px;
+  background: var(--vscode-focusBorder);
+  color: var(--vscode-input-background);
+  padding: 8px;
+  text-decoration: none;
+  border-radius: 4px;
+  z-index: 1000;
+  font-weight: bold;
+}
+
+.skip-link:focus {
+  top: 6px;
 }
 body {
   font-family: var(--vscode-font-family);
@@ -373,8 +445,22 @@ body {
   font-family: inherit;
   background: var(--vscode-input-background);
   color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border);
+  border-radius: var(--input-border-radius);
   scrollbar-width: none;
   -ms-overflow-style: none;
+  /* Accessibility: Better focus states */
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+#messageInput:focus {
+  border-color: var(--focus-ring-color);
+  outline: none;
+  box-shadow: 0 0 0 1px var(--focus-ring-color);
+}
+
+#messageInput::placeholder {
+  color: var(--vscode-input-placeholderForeground);
 }
 
 .action-row {
@@ -389,6 +475,19 @@ body {
   font-weight: 500;
   cursor: pointer;
   transition: all 0.2s;
+  /* Accessibility: Better focus states */
+  position: relative;
+}
+
+.attach-btn:focus,
+.send-btn:focus {
+  outline: var(--focus-ring-width) var(--focus-ring-style) var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.attach-btn:focus:not(:focus-visible),
+.send-btn:focus:not(:focus-visible) {
+  outline: none;
 }
 
 .attach-btn {
@@ -396,17 +495,15 @@ body {
   background: var(--vscode-button-secondaryBackground);
   color: var(--vscode-button-secondaryForeground);
   border: 1px solid var(--vscode-input-border);
+  min-width: 32px;
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .attach-btn:hover {
   background: var(--vscode-button-secondaryHoverBackground);
-}
-
-.attached-files-container {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 4px;
 }
 
 .send-btn {
@@ -414,15 +511,21 @@ body {
   background: var(--vscode-button-background);
   color: var(--vscode-button-foreground);
   min-width: 80px;
+  font-size: var(--vscode-font-size);
 }
 
-.send-btn:hover {
+.send-btn:hover:not(:disabled) {
   background: var(--vscode-button-hoverBackground);
 }
 
 .send-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+  background: var(--vscode-button-background);
+}
+
+.send-btn:disabled:hover {
+  background: var(--vscode-button-background);
 }
 
 /* ✅ MINIMALIST UPDATE: Restructured attached files styling */
@@ -499,11 +602,24 @@ body {
   cursor: pointer;
   transition: all 0.2s;
   text-align: left;
+  /* Accessibility: Better focus and keyboard navigation */
+  position: relative;
 }
 
 .suggestion-card:hover {
   border-color: var(--vscode-focusBorder);
   background: var(--vscode-list-hoverBackground);
+}
+
+.suggestion-card:focus {
+  border-color: var(--focus-ring-color);
+  outline: var(--focus-ring-width) var(--focus-ring-style) var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  background: var(--vscode-list-hoverBackground);
+}
+
+.suggestion-card:active {
+  transform: scale(0.98);
 }
 
 .action-button {
@@ -514,8 +630,31 @@ body {
   cursor: pointer;
   font-size: 1.2em;
   line-height: 1;
-  padding: 0;
+  padding: 8px;
   margin-left: 8px;
+  border-radius: 4px;
+  transition: background-color 0.2s;
+  /* Accessibility: Better focus and hover states */
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+}
+
+.action-button:hover {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
+.action-button:focus {
+  outline: var(--focus-ring-width) var(--focus-ring-style) var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
+.action-button:active {
+  transform: scale(0.95);
+}
 }
 
 .markdown-body {

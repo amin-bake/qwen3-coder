@@ -417,8 +417,10 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
   }
 
   private async clearHistory() {
+    console.log("Extension clearHistory called");
     try {
       this._stateManager.clearMessages();
+      console.log("Sending clearHistory to webview");
       this.sendToWebview({ type: "clearHistory" });
       vscode.window.showInformationMessage(
         "Chat history cleared for this workspace"

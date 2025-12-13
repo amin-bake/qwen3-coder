@@ -11,6 +11,12 @@
     font-src {{CSP_SOURCE}};"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Qwen3 Chat - AI Coding Assistant</title>
+
+    <!-- Skip links for keyboard navigation -->
+    <a href="#main-content" class="skip-link">Skip to main content</a>
+    <a href="#message-input" class="skip-link">Skip to message input</a>
+
     <link
       rel="stylesheet"
       href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/vs2015.min.css"
@@ -21,95 +27,176 @@
     />
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
-    <title>Qwen3 Chat</title>
+
     <style nonce="{{NONCE}}">
       {{CSS}}
     </style>
   </head>
   <body>
-    <div class="header">
-      <h2>🧠 Qwen3 Coder</h2>
+    <!-- Accessibility: Skip links -->
+    <a href="#main-content" class="skip-link">Skip to main content</a>
+    <a href="#message-input" class="skip-link">Skip to message input</a>
+
+    <header class="header" role="banner">
+      <h1>🧠 Qwen3 Coder</h1>
       <button
         class="action-button"
         id="clearHistoryBtn"
         title="Clear current workspace history"
+        aria-label="Clear chat history for current workspace"
+        aria-describedby="clear-history-description"
       >
         🗑️ Clear
       </button>
-    </div>
+      <div id="clear-history-description" class="sr-only">
+        Clears all messages in the current workspace chat history
+      </div>
+    </header>
 
-    <div class="messages-container" id="messagesContainer">
-      <div class="empty-state" id="emptyState">
-        <div style="font-size: 3em; margin-bottom: 1rem">💬</div>
-        <h3>Ask me anything about your code</h3>
+    <main
+      id="main-content"
+      class="messages-container"
+      role="log"
+      aria-live="polite"
+      aria-label="Chat messages"
+      tabindex="-1"
+    >
+      <div
+        class="empty-state"
+        id="emptyState"
+        role="region"
+        aria-label="Welcome message"
+      >
+        <div style="font-size: 3em; margin-bottom: 1rem" aria-hidden="true">
+          💬
+        </div>
+        <h2>Ask me anything about your code</h2>
         <p style="margin: 0.5rem 0; max-width: 500px">
           Get explanations, generate code, find bugs, or optimize your existing
           code
         </p>
-        <div class="suggestions">
+        <div class="suggestions" role="region" aria-label="Suggested prompts">
           <div
             class="suggestion-card"
             data-suggestion="Explain selected code in detail"
+            tabindex="0"
+            role="button"
+            aria-label="Use suggestion: Explain selected code in detail"
           >
             📖 Explain Code
           </div>
           <div
             class="suggestion-card"
             data-suggestion="Find potential bugs in this code"
+            tabindex="0"
+            role="button"
+            aria-label="Use suggestion: Find potential bugs in this code"
           >
             🐛 Find Bugs
           </div>
           <div
             class="suggestion-card"
             data-suggestion="Optimize this function for performance"
+            tabindex="0"
+            role="button"
+            aria-label="Use suggestion: Optimize this function for performance"
           >
             ⚡ Optimize
           </div>
           <div
             class="suggestion-card"
             data-suggestion="Generate unit tests for this module"
+            tabindex="0"
+            role="button"
+            aria-label="Use suggestion: Generate unit tests for this module"
           >
             ✅ Write Tests
           </div>
         </div>
       </div>
+    </main>
+
+    <div
+      class="typing-indicator"
+      id="typingIndicator"
+      role="status"
+      aria-live="assertive"
+      aria-label="AI is typing"
+    >
+      <div class="typing-dot" aria-hidden="true"></div>
+      <div class="typing-dot" aria-hidden="true"></div>
+      <div class="typing-dot" aria-hidden="true"></div>
     </div>
 
-    <div class="typing-indicator" id="typingIndicator">
-      <div class="typing-dot"></div>
-      <div class="typing-dot"></div>
-      <div class="typing-dot"></div>
-    </div>
-
-    <div class="input-container">
+    <footer class="input-container" role="contentinfo">
       <div class="input-box">
-        <div class="attached-files-container">
+        <div
+          class="attached-files-container"
+          role="region"
+          aria-label="Attached files"
+        >
           <button
             class="attach-btn"
             id="attachFileBtn"
-            aria-label="Attach file"
+            aria-label="Attach file to message"
+            aria-describedby="attach-file-description"
           >
             📁
           </button>
-          <div id="attachedFilesContainer" class="attached-files"></div>
+          <div id="attach-file-description" class="sr-only">
+            Attach a file from your workspace to include in your message
+          </div>
+          <div
+            id="attachedFilesContainer"
+            class="attached-files"
+            role="list"
+            aria-label="Currently attached files"
+          ></div>
         </div>
 
+        <label for="messageInput" class="sr-only"
+          >Type your message to the AI assistant</label
+        >
         <textarea
           id="messageInput"
           placeholder="Type your message... (Shift+Enter for new line)"
           aria-label="Chat message input"
           role="textbox"
           aria-multiline="true"
+          aria-describedby="message-input-help"
+          rows="1"
         ></textarea>
+        <div id="message-input-help" class="sr-only">
+          Press Enter to send message, Shift+Enter for new line
+        </div>
 
         <div class="action-row">
           <div style="flex: 1"></div>
-          <button class="send-btn" id="sendButton" aria-label="Send message">
+          <button
+            class="send-btn"
+            id="sendButton"
+            aria-label="Send message"
+            disabled
+            aria-describedby="send-button-status"
+          >
             Send
           </button>
+          <div id="send-button-status" class="sr-only">
+            Button is disabled when message input is empty
+          </div>
         </div>
       </div>
-    </div>
+    </footer>
+
+    <!-- Screen reader announcements -->
+    <div
+      id="sr-announcements"
+      class="sr-only"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    ></div>
+
     <script nonce="{{NONCE}}">
       {{JS}}
     </script>
