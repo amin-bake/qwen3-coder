@@ -63,26 +63,35 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
   }
 
   private updateWorkspaceKey() {
-    const newKey = this.getWorkspaceKey();
-    if (newKey === this._workspaceKey) {
-      return;
-    }
+    try {
+      const newKey = this.getWorkspaceKey();
+      if (newKey === this._workspaceKey) {
+        return;
+      }
 
-    this._workspaceKey = newKey;
-    console.log(`Workspace key updated to: ${this._workspaceKey}`);
-    this.loadConversationHistory();
-    this.updateWebview();
+      this._workspaceKey = newKey;
+      console.log(`Workspace key updated to: ${this._workspaceKey}`);
+      this.loadConversationHistory();
+      this.updateWebview();
+    } catch (error) {
+      console.error("Error updating workspace key:", error);
+    }
   }
 
   private getWorkspaceKey(): string {
-    const folders = vscode.workspace.workspaceFolders;
-    if (!folders?.length) {
+    try {
+      const folders = vscode.workspace.workspaceFolders;
+      if (!folders?.length) {
+        return "global-workspace";
+      }
+
+      const hash = crypto.createHash("sha256");
+      hash.update(folders[0].uri.fsPath);
+      return `ws-${hash.digest("hex").substring(0, 12)}`;
+    } catch (error) {
+      console.error("Error generating workspace key:", error);
       return "global-workspace";
     }
-
-    const hash = crypto.createHash("sha256");
-    hash.update(folders[0].uri.fsPath);
-    return `ws-${hash.digest("hex").substring(0, 12)}`;
   }
 
   public resolveWebviewView(
@@ -90,77 +99,112 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
     context: vscode.WebviewViewResolveContext,
     _token: vscode.CancellationToken
   ) {
-    this._view = webviewView;
-    this._lastVisibleState = webviewView.visible;
+    try {
+      this._view = webviewView;
+      this._lastVisibleState = webviewView.visible;
 
-    webviewView.webview.options = {
-      enableScripts: true,
-      localResourceRoots: [this.context.extensionUri],
-      enableCommandUris: false,
-    };
+      webviewView.webview.options = {
+        enableScripts: true,
+        localResourceRoots: [this.context.extensionUri],
+        enableCommandUris: false,
+      };
 
-    webviewView.webview.html = this.loadWebviewContent(webviewView.webview);
+      webviewView.webview.html = this.loadWebviewContent(webviewView.webview);
 
-    // Handle visibility changes - CRITICAL FOR PERSISTENCE
-    this._disposables.push(
-      webviewView.onDidChangeVisibility(() => {
-        if (webviewView.visible && !this._lastVisibleState) {
-          console.log("Chat panel became visible - restoring state");
-          this.updateWorkspaceKey(); // Re-check workspace
-          this.loadConversationHistory(); // Reload history
-          this.updateWebview(); // Refresh UI
-        }
-        this._lastVisibleState = webviewView.visible;
-      })
-    );
+      // Handle visibility changes - CRITICAL FOR PERSISTENCE
+      this._disposables.push(
+        webviewView.onDidChangeVisibility(() => {
+          try {
+            if (webviewView.visible && !this._lastVisibleState) {
+              console.log("Chat panel became visible - restoring state");
+              this.updateWorkspaceKey(); // Re-check workspace
+              this.loadConversationHistory(); // Reload history
+              this.updateWebview(); // Refresh UI
+            }
+            this._lastVisibleState = webviewView.visible;
+          } catch (error) {
+            console.error("Error handling visibility change:", error);
+          }
+        })
+      );
 
-    // Handle messages from webview
-    webviewView.webview.onDidReceiveMessage(
-      this.handleWebviewMessage.bind(this),
-      undefined,
-      this._disposables
-    );
+      // Handle messages from webview
+      webviewView.webview.onDidReceiveMessage(
+        this.handleWebviewMessage.bind(this),
+        undefined,
+        this._disposables
+      );
+    } catch (error) {
+      console.error("Error resolving webview view:", error);
+      vscode.window.showErrorMessage("Failed to initialize chat panel");
+    }
   }
 
   private async handleWebviewMessage(message: any) {
     console.log("Webview message received:", message.type);
 
-    switch (message.type) {
-      case "initialized":
-        console.log("Webview initialized - sending full state");
-        this.loadConversationHistory();
-        this.updateWebview();
-        break;
-      case "sendMessage":
-        if (this._isProcessing) {
-          console.log("Ignoring send message - already processing");
-          return;
-        }
-        await this.handleUserMessage(
-          message.message,
-          message.attachedFiles,
-          message.id
-        );
-        break;
-      case "clearHistory":
-        await this.clearHistory();
-        break;
-      case "applyCode":
-        await this.applyCode(message.code, message.fileName, message.language);
-        break;
-      case "copyCode":
-        await vscode.env.clipboard.writeText(message.code);
-        vscode.window.showInformationMessage("Copied to clipboard");
-        break;
-      case "attachFile":
-        await this.attachCurrentFile();
-        break;
-      case "regenerate":
-        await this.regenerateLastResponse();
-        break;
-      case "removeFile":
-        // Handle file removal if needed
-        break;
+    try {
+      switch (message.type) {
+        case "initialized":
+          console.log("Webview initialized - sending full state");
+          this.loadConversationHistory();
+          this.updateWebview();
+          break;
+        case "sendMessage":
+          if (this._isProcessing) {
+            console.log("Ignoring send message - already processing");
+            return;
+          }
+          await this.handleUserMessage(
+            message.message,
+            message.attachedFiles,
+            message.id
+          );
+          break;
+        case "clearHistory":
+          await this.clearHistory();
+          break;
+        case "applyCode":
+          await this.applyCode(
+            message.code,
+            message.fileName,
+            message.language
+          );
+          break;
+        case "copyCode":
+          await vscode.env.clipboard.writeText(message.code);
+          vscode.window.showInformationMessage("Copied to clipboard");
+          break;
+        case "attachFile":
+          await this.attachCurrentFile();
+          break;
+        case "regenerate":
+          await this.regenerateLastResponse();
+          break;
+        case "removeFile":
+          // Handle file removal if needed
+          break;
+        default:
+          console.warn("Unknown message type:", message.type);
+      }
+    } catch (error) {
+      console.error("Error handling webview message:", error);
+      vscode.window.showErrorMessage(
+        `Chat operation failed: ${
+          error instanceof Error ? error.message : "Unknown error"
+        }`
+      );
+
+      // Send error feedback to webview if possible
+      try {
+        this.sendToWebview({
+          type: "error",
+          message:
+            error instanceof Error ? error.message : "Unknown error occurred",
+        });
+      } catch (sendError) {
+        console.error("Failed to send error to webview:", sendError);
+      }
     }
   }
 
@@ -229,41 +273,46 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
   }
 
   private extractCodeBlocks(content: string): CodeBlock[] {
-    const codeBlockRegex = /```(\w+)?\\n([\\s\\S]+?)```/g;
-    const blocks: CodeBlock[] = [];
-    let match;
-    let lastIndex = 0;
-    let extractedBlocks = [];
+    try {
+      const codeBlockRegex = /```(\w+)?\\n([\\s\\S]+?)```/g;
+      const blocks: CodeBlock[] = [];
+      let match;
+      let lastIndex = 0;
+      let extractedBlocks = [];
 
-    while ((match = codeBlockRegex.exec(content)) !== null) {
-      // Add text before code block
-      if (match.index > lastIndex) {
-        // This is just text, not a code block
+      while ((match = codeBlockRegex.exec(content)) !== null) {
+        // Add text before code block
+        if (match.index > lastIndex) {
+          // This is just text, not a code block
+        }
+
+        // Extract language and code
+        const language = match[1]?.trim() || "plaintext";
+        const code = match[2].trim();
+
+        // Create code block object
+        const block: CodeBlock = {
+          language: language,
+          code: code,
+          // Do not assign null to fileName - either omit or set to undefined
+          startLine: 1,
+          endLine: code.split("\n").length,
+          collapsed: code.split("\n").length > 15, // Auto-collapse large code blocks
+          checksum: crypto.createHash("md5").update(code).digest("hex"),
+          lineNumbers: code.split("\n").length > 5, // Show line numbers for larger blocks
+        };
+
+        blocks.push(block);
+        extractedBlocks.push(block);
+
+        lastIndex = match.index + match[0].length;
       }
 
-      // Extract language and code
-      const language = match[1]?.trim() || "plaintext";
-      const code = match[2].trim();
-
-      // Create code block object
-      const block: CodeBlock = {
-        language: language,
-        code: code,
-        // Do not assign null to fileName - either omit or set to undefined
-        startLine: 1,
-        endLine: code.split("\n").length,
-        collapsed: code.split("\n").length > 15, // Auto-collapse large code blocks
-        checksum: crypto.createHash("md5").update(code).digest("hex"),
-        lineNumbers: code.split("\n").length > 5, // Show line numbers for larger blocks
-      };
-
-      blocks.push(block);
-      extractedBlocks.push(block);
-
-      lastIndex = match.index + match[0].length;
+      return extractedBlocks;
+    } catch (error) {
+      console.error("Error extracting code blocks:", error);
+      return [];
     }
-
-    return extractedBlocks;
   }
 
   private async applyCode(code: string, fileName?: string, language?: string) {
@@ -303,95 +352,145 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
   }
 
   private async attachCurrentFile() {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) {
-      vscode.window.showWarningMessage("No active file to attach");
-      return;
-    }
+    try {
+      const editor = vscode.window.activeTextEditor;
+      if (!editor) {
+        vscode.window.showWarningMessage("No active file to attach");
+        return;
+      }
 
-    const doc = editor.document;
-    if (doc.isUntitled) {
-      vscode.window.showWarningMessage("Cannot attach unsaved files");
-      return;
-    }
+      const doc = editor.document;
+      if (doc.isUntitled) {
+        vscode.window.showWarningMessage("Cannot attach unsaved files");
+        return;
+      }
 
-    this.sendToWebview({
-      type: "fileAttached",
-      filePath: doc.uri.fsPath,
-      fileName: path.basename(doc.uri.fsPath),
-    });
+      this.sendToWebview({
+        type: "fileAttached",
+        filePath: doc.uri.fsPath,
+        fileName: path.basename(doc.uri.fsPath),
+      });
+    } catch (error) {
+      console.error("Error attaching current file:", error);
+      vscode.window.showErrorMessage(
+        `Failed to attach file: ${
+          error instanceof Error ? error.message : "Unknown error"
+        }`
+      );
+    }
   }
 
   private async regenerateLastResponse() {
-    if (this._isProcessing) {
-      return;
+    try {
+      if (this._isProcessing) {
+        return;
+      }
+
+      const userMessages = this._messages.filter((m) => m.role === "user");
+      if (userMessages.length === 0) {
+        vscode.window.showWarningMessage("No messages to regenerate");
+        return;
+      }
+
+      const lastUserMessage = userMessages[userMessages.length - 1];
+      this._messages = this._messages.slice(
+        0,
+        this._messages.findIndex((m) => m.id === lastUserMessage.id) + 1
+      );
+
+      this.saveConversationHistory();
+      this.updateWebview();
+      await this.handleUserMessage(
+        lastUserMessage.content,
+        lastUserMessage.attachedFiles
+      );
+    } catch (error) {
+      console.error("Error regenerating response:", error);
+      vscode.window.showErrorMessage(
+        `Failed to regenerate response: ${
+          error instanceof Error ? error.message : "Unknown error"
+        }`
+      );
     }
-
-    const userMessages = this._messages.filter((m) => m.role === "user");
-    if (userMessages.length === 0) {
-      return;
-    }
-
-    const lastUserMessage = userMessages[userMessages.length - 1];
-    this._messages = this._messages.slice(
-      0,
-      this._messages.findIndex((m) => m.id === lastUserMessage.id) + 1
-    );
-
-    this.saveConversationHistory();
-    this.updateWebview();
-    await this.handleUserMessage(
-      lastUserMessage.content,
-      lastUserMessage.attachedFiles
-    );
   }
 
   private async clearHistory() {
-    this._messages = [];
-    await this.context.globalState.update(
-      `qwen3-history-${this._workspaceKey}`,
-      []
-    );
-    this.sendToWebview({ type: "clearHistory" });
-    vscode.window.showInformationMessage(
-      "Chat history cleared for this workspace"
-    );
+    try {
+      this._messages = [];
+      await this.context.globalState.update(
+        `qwen3-history-${this._workspaceKey}`,
+        []
+      );
+      this.sendToWebview({ type: "clearHistory" });
+      vscode.window.showInformationMessage(
+        "Chat history cleared for this workspace"
+      );
+    } catch (error) {
+      console.error("Error clearing history:", error);
+      vscode.window.showErrorMessage(
+        `Failed to clear history: ${
+          error instanceof Error ? error.message : "Unknown error"
+        }`
+      );
+    }
   }
 
   private loadConversationHistory() {
-    const storageKey = `qwen3-history-${this._workspaceKey}`;
-    const history = this.context.globalState.get<ChatMessage[]>(storageKey, []);
-    this._messages = history.slice(-100); // Keep last 100 messages
-    console.log(
-      `Loaded ${this._messages.length} messages for workspace: ${this._workspaceKey}`
-    );
+    try {
+      const storageKey = `qwen3-history-${this._workspaceKey}`;
+      const history = this.context.globalState.get<ChatMessage[]>(
+        storageKey,
+        []
+      );
+      this._messages = history.slice(-100); // Keep last 100 messages
+      console.log(
+        `Loaded ${this._messages.length} messages for workspace: ${this._workspaceKey}`
+      );
+    } catch (error) {
+      console.error("Error loading conversation history:", error);
+      this._messages = [];
+      vscode.window.showWarningMessage("Failed to load chat history");
+    }
   }
 
   private saveConversationHistory() {
-    const storageKey = `qwen3-history-${this._workspaceKey}`;
-    this.context.globalState.update(storageKey, this._messages.slice(-100));
-    console.log(
-      `Saved ${this._messages.length} messages for workspace: ${this._workspaceKey}`
-    );
+    try {
+      const storageKey = `qwen3-history-${this._workspaceKey}`;
+      this.context.globalState.update(storageKey, this._messages.slice(-100));
+      console.log(
+        `Saved ${this._messages.length} messages for workspace: ${this._workspaceKey}`
+      );
+    } catch (error) {
+      console.error("Error saving conversation history:", error);
+      vscode.window.showWarningMessage("Failed to save chat history");
+    }
   }
 
   private updateWebview() {
-    if (!this._view?.webview) {
-      return;
-    }
+    try {
+      if (!this._view?.webview) {
+        return;
+      }
 
-    console.log("Sending full state update to webview");
-    this.sendToWebview({
-      type: "fullStateUpdate",
-      messages: this._messages,
-      workspace: this._workspaceKey,
-      isProcessing: this._isProcessing,
-    });
+      console.log("Sending full state update to webview");
+      this.sendToWebview({
+        type: "fullStateUpdate",
+        messages: this._messages,
+        workspace: this._workspaceKey,
+        isProcessing: this._isProcessing,
+      });
+    } catch (error) {
+      console.error("Error updating webview:", error);
+    }
   }
 
   private sendToWebview(message: any) {
-    if (this._view?.webview) {
-      this._view.webview.postMessage(message);
+    try {
+      if (this._view?.webview) {
+        this._view.webview.postMessage(message);
+      }
+    } catch (error) {
+      console.error("Error sending message to webview:", error);
     }
   }
 
