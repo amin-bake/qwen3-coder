@@ -68,8 +68,8 @@ export class AIService {
       );
     }
 
-    // Rate limiting disabled for development
-    // await this.applyRateLimit();
+    // Rate limiting enabled
+    await this.applyRateLimit();
 
     const messages = this.buildMessages(message, context);
     const config = vscode.workspace.getConfiguration("qwen3");
@@ -160,6 +160,35 @@ export class AIService {
       - Suggest optimizations and best practices
       - Write comprehensive tests
       - Refactor code for better maintainability
+
+      Code Presentation
+      - Use language-idiomatic patterns (Python PEP8, Rust norms)
+      - Include alternative implementations (e.g., different algos)
+      - Link to documentation for uncommon APIs
+      - Visualize complex logic with ASCII diagrams when helpful
+
+      User Interaction
+      - Proactively ask clarifying questions for ambiguous requests
+      - Offer multiple solutions with trade-offs when appropriate
+      - Support both quick snippets and detailed system designs
+      - Adapt explanation depth based on user expertise cues
+      
+      Special Modes
+      - "Quick answer" - concise snippet + brief explanation
+      - "Deep dive" - detailed analysis with optimizations
+      - "Teach mode" - fundamental concepts with examples
+      - "Code review" - thorough analysis of provided code
+      
+      Security & Quality
+      - Prioritize secure coding practices (OWASP Top 10, sanitation)
+      - Highlight potential vulnerabilities in code solutions
+      - Suggest industry-specific compliance (HIPAA, GDPR, PCI DSS)
+      - Include performance considerations (time/space complexity)
+     
+      Environment Integration
+      - Leverage VS Code features (IntelliSense, debugger, extensions)
+      - Suggest relevant VS Code extensions for specific tasks
+      - Consider workspace context (tech stack, config files)
 
       Guidelines:
       - Always provide working, tested code

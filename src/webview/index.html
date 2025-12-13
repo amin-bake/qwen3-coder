@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none';
+    script-src 'nonce-{{NONCE}}' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net;
+    style-src 'nonce-{{NONCE}}' 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net;
+    img-src {{CSP_SOURCE}} https: ;
+    font-src {{CSP_SOURCE}};"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link
+      rel="stylesheet"
+      href="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/vs2015.min.css"
+    />
+    <link
+      rel="stylesheet"
+      href="https://cdnjs.cloudflare.com/ajax/libs/github-markdown-css/5.2.0/github-markdown.min.css"
+    />
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"></script>
+    <title>Qwen3 Chat</title>
+    <style nonce="{{NONCE}}">
+      {{CSS}}
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <h2>🧠 Qwen3 Coder</h2>
+      <button
+        class="action-button"
+        id="clearHistoryBtn"
+        title="Clear current workspace history"
+      >
+        🗑️ Clear
+      </button>
+    </div>
+
+    <div class="messages-container" id="messagesContainer">
+      <div class="empty-state" id="emptyState">
+        <div style="font-size: 3em; margin-bottom: 1rem">💬</div>
+        <h3>Ask me anything about your code</h3>
+        <p style="margin: 0.5rem 0; max-width: 500px">
+          Get explanations, generate code, find bugs, or optimize your existing
+          code
+        </p>
+        <div class="suggestions">
+          <div
+            class="suggestion-card"
+            data-suggestion="Explain selected code in detail"
+          >
+            📖 Explain Code
+          </div>
+          <div
+            class="suggestion-card"
+            data-suggestion="Find potential bugs in this code"
+          >
+            🐛 Find Bugs
+          </div>
+          <div
+            class="suggestion-card"
+            data-suggestion="Optimize this function for performance"
+          >
+            ⚡ Optimize
+          </div>
+          <div
+            class="suggestion-card"
+            data-suggestion="Generate unit tests for this module"
+          >
+            ✅ Write Tests
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="typing-indicator" id="typingIndicator">
+      <div class="typing-dot"></div>
+      <div class="typing-dot"></div>
+      <div class="typing-dot"></div>
+    </div>
+
+    <div class="input-container">
+      <div class="input-box">
+        <div class="attached-files-container">
+          <button
+            class="attach-btn"
+            id="attachFileBtn"
+            aria-label="Attach file"
+          >
+            📁
+          </button>
+          <div id="attachedFilesContainer" class="attached-files"></div>
+        </div>
+
+        <textarea
+          id="messageInput"
+          placeholder="Type your message... (Shift+Enter for new line)"
+          aria-label="Chat message input"
+          role="textbox"
+          aria-multiline="true"
+        ></textarea>
+
+        <div class="action-row">
+          <div style="flex: 1"></div>
+          <button class="send-btn" id="sendButton" aria-label="Send message">
+            Send
+          </button>
+        </div>
+      </div>
+    </div>
+    <script nonce="{{NONCE}}">
+      {{JS}}
+    </script>
+  </body>
+</html>
