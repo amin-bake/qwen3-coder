@@ -78,8 +78,12 @@ export class Qwen3Extension {
   private registerChatPanel() {
     this.chatProvider = new ChatPanelProvider(
       this.context,
-      async (message, attachedFiles) => {
-        return this.handleChatMessage(message, attachedFiles);
+      async (message, attachedFiles, streamOptions) => {
+        console.log(
+          "onMessageCallback called with streamOptions:",
+          !!streamOptions
+        );
+        return this.handleChatMessage(message, attachedFiles, streamOptions);
       }
     );
 
@@ -154,8 +158,17 @@ export class Qwen3Extension {
 
   private async handleChatMessage(
     message: string,
-    attachedFiles?: { path: string; name: string }[]
+    attachedFiles?: { path: string; name: string }[],
+    streamOptions?: {
+      onToken?: (token: string) => void;
+      onComplete?: (fullResponse: string) => void;
+      onError?: (error: Error) => void;
+    }
   ): Promise<string> {
+    console.log(
+      "handleChatMessage called with streamOptions:",
+      !!streamOptions
+    );
     this.log(`Handling chat message: ${message.substring(0, 50)}...`);
 
     try {
@@ -191,23 +204,32 @@ export class Qwen3Extension {
           (context.codeContext || "") + "\n\n" + fileContents.join("\n\n");
       }
 
-      // Check cache first
-      const cacheKey = this.getCacheKey(message, context);
-      const cached = this.cache.get(cacheKey);
+      // Check cache first (skip for streaming requests)
+      if (!streamOptions) {
+        const cacheKey = this.getCacheKey(message, context);
+        const cached = this.cache.get(cacheKey);
 
-      if (cached) {
-        this.log("Returning cached response");
-        return cached.response;
+        if (cached) {
+          this.log("Returning cached response");
+          return cached.response;
+        }
       }
 
       // Get response from AI service
-      const response = await this.aiService.sendMessage(message, context);
+      const response = await this.aiService.sendMessage(
+        message,
+        context,
+        streamOptions
+      );
 
-      // Cache the response
-      this.cache.set(cacheKey, {
-        response,
-        timestamp: Date.now(),
-      });
+      // Cache the response (skip for streaming requests)
+      if (!streamOptions) {
+        const cacheKey = this.getCacheKey(message, context);
+        this.cache.set(cacheKey, {
+          response,
+          timestamp: Date.now(),
+        });
+      }
 
       return response;
     } catch (error) {

@@ -37,6 +37,16 @@
         allLoaded: loadedComponents.length === requiredComponents.length,
       });
 
+      // DEBUG: Check library availability
+      console.log("Library availability at component check:", {
+        marked: typeof marked !== "undefined",
+        hljs: typeof hljs !== "undefined",
+        markedVersion:
+          typeof marked !== "undefined" ? marked.version || "unknown" : "N/A",
+        hljsVersion:
+          typeof hljs !== "undefined" ? hljs.version || "unknown" : "N/A",
+      });
+
       if (loadedComponents.length === requiredComponents.length) {
         initializeApplication();
       } else {
@@ -72,6 +82,7 @@
 
   // Initialize the application once all components are loaded
   function initializeApplication() {
+    console.log("=== INITIALIZE APPLICATION START ===");
     console.log("All components loaded, initializing application");
 
     // Check if components are available on window
@@ -83,7 +94,18 @@
       InputComponent: !!window.InputComponent,
     });
 
+    // DEBUG: Check library availability at app initialization
+    console.log("Library availability at app initialization:", {
+      marked: typeof marked !== "undefined",
+      hljs: typeof hljs !== "undefined",
+      markedVersion:
+        typeof marked !== "undefined" ? marked.version || "unknown" : "N/A",
+      hljsVersion:
+        typeof hljs !== "undefined" ? hljs.version || "unknown" : "N/A",
+    });
+
     // Initialize components
+    console.log("Creating component instances...");
     stateManager = new window.StateManager();
     accessibility = new window.AccessibilityComponent();
     messageComponent = new window.MessageComponent(stateManager, accessibility);
@@ -96,6 +118,7 @@
     );
 
     console.log("Component instances created successfully");
+    console.log("=== INITIALIZE APPLICATION END ===");
 
     // Initialize the application
     init(
@@ -383,6 +406,7 @@
 
         messageComponent.clearMessages();
         message.messages.forEach((msg) => {
+          // Only add messages that don't already exist in the UI
           if (!stateManager.getState().messages.some((m) => m.id === msg.id)) {
             messageComponent.addMessage(msg);
             stateManager.addMessage(msg);
@@ -399,6 +423,26 @@
         ) {
           messageComponent.addMessage(message.message);
           stateManager.addMessage(message.message);
+        }
+        break;
+
+      case "messageUpdated":
+        // Update existing message (for streaming)
+        console.log(
+          "Received messageUpdated for message:",
+          message.message.id,
+          "content length:",
+          message.message.content?.length || 0
+        );
+        const existingMessage = stateManager
+          .getState()
+          .messages.find((m) => m.id === message.message.id);
+        if (existingMessage) {
+          console.log("Updating existing message");
+          messageComponent.updateMessage(message.message);
+          stateManager.updateMessage(message.message.id, message.message);
+        } else {
+          console.log("Message not found for update");
         }
         break;
 
@@ -466,4 +510,22 @@
 
   // Start the application
   waitForComponents();
+
+  // Check if required libraries are loaded
+  window.addEventListener("load", function () {
+    console.log("Libraries loaded check:");
+    console.log("- marked:", typeof marked);
+    console.log("- hljs:", typeof hljs);
+    // Test marked
+    if (typeof marked !== "undefined") {
+      try {
+        const testMarkdown =
+          "# Test Heading\n\n**Bold text** and *italic text*";
+        const result = marked.parse(testMarkdown);
+        console.log("Marked test result:", result);
+      } catch (error) {
+        console.error("Marked test failed:", error);
+      }
+    }
+  });
 })();

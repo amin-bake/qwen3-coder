@@ -9,12 +9,18 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
   private _disposables: vscode.Disposable[] = [];
   private _stateManager: ChatStateManager;
   private _stateUnsubscribe?: () => void;
+  private _messageQueue: any[] = []; // Queue for messages when webview is not available
 
   constructor(
     private readonly context: vscode.ExtensionContext,
     private readonly onMessageCallback: (
       message: string,
-      attachedFiles?: { path: string; name: string }[]
+      attachedFiles?: { path: string; name: string }[],
+      streamOptions?: {
+        onToken?: (token: string) => void;
+        onComplete?: (fullResponse: string) => void;
+        onError?: (error: Error) => void;
+      }
     ) => Promise<string>
   ) {
     this._stateManager = new ChatStateManager(context);
@@ -25,12 +31,7 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
 
   private setupStateListeners(): void {
     this._stateUnsubscribe = this._stateManager.subscribe((state) => {
-      // Auto-update webview when state changes
-      if (this._view?.visible) {
-        this.updateWebview();
-      }
-
-      // Log state changes for debugging
+      // Log state changes for debugging only - don't auto-update webview
       console.log("State updated:", {
         messageCount: state.messages.length,
         isProcessing: state.isProcessing,
@@ -112,6 +113,9 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
 
       webviewView.webview.html = this.loadWebviewContent(webviewView.webview);
 
+      // Flush any queued messages now that webview is available
+      this.flushMessageQueue();
+
       // Handle visibility changes - CRITICAL FOR PERSISTENCE
       this._disposables.push(
         webviewView.onDidChangeVisibility(() => {
@@ -124,6 +128,8 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
               this.updateWorkspaceKey(); // Re-check workspace
               // State manager will auto-reload history when workspace changes
               this.updateWebview(); // Refresh UI
+              // Flush any queued messages
+              this.flushMessageQueue();
             }
           } catch (error) {
             console.error("Error handling visibility change:", error);
@@ -149,8 +155,16 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
     try {
       switch (message.type) {
         case "initialized":
-          console.log("Webview initialized - sending full state");
-          this.updateWebview();
+          console.log("Webview initialized - sending initial state");
+          // Only send initial state if not currently processing (streaming)
+          if (!this._stateManager.state.isProcessing) {
+            this.sendToWebview({
+              type: "fullStateUpdate",
+              messages: this._stateManager.state.messages,
+              workspace: this._stateManager.state.workspaceKey,
+              isProcessing: this._stateManager.state.isProcessing,
+            });
+          }
           break;
         case "sendMessage":
           if (this._stateManager.state.isProcessing) {
@@ -236,23 +250,134 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
     try {
       this.sendToWebview({ type: "typing", isTyping: true });
 
-      const response = await this.onMessageCallback(
-        userMessage.content,
-        userMessage.attachedFiles
-      );
-
+      // Create assistant message placeholder first
+      const assistantMessageId = crypto.randomUUID();
       const assistantMessage: ChatMessage = {
-        id: crypto.randomUUID(),
+        id: assistantMessageId,
         role: "assistant",
-        content: response,
+        content: "",
         timestamp: Date.now(),
-        codeBlocks: this.extractCodeBlocks(response),
-        status: "delivered",
+        codeBlocks: [],
+        status: "streaming",
       };
 
       this._stateManager.addMessage(assistantMessage);
       this.sendToWebview({ type: "messageAdded", message: assistantMessage });
-      console.log("Assistant message added:", assistantMessage.id);
+      console.log("Assistant message placeholder added:", assistantMessageId);
+
+      const response = await this.onMessageCallback(
+        userMessage.content,
+        userMessage.attachedFiles,
+        {
+          onToken: (token: string) => {
+            // Update the streaming message with new token
+            const currentMessage = this._stateManager.state.messages.find(
+              (m) => m.id === assistantMessageId
+            );
+            if (currentMessage) {
+              const updatedMessage = {
+                ...currentMessage,
+                content: currentMessage.content + token,
+                status: "streaming" as const,
+              };
+              this._stateManager.updateMessage(
+                assistantMessageId,
+                updatedMessage
+              );
+              this.sendToWebview({
+                type: "messageUpdated",
+                message: updatedMessage,
+              });
+              console.log(
+                `Streaming token received, content length: ${updatedMessage.content.length}`
+              );
+            } else {
+              console.error(
+                `Streaming message not found: ${assistantMessageId}`
+              );
+            }
+          },
+          onComplete: (fullResponse: string) => {
+            // Mark message as complete
+            console.log(
+              `Streaming completed with response length: ${
+                fullResponse.length
+              }, content: "${fullResponse.substring(0, 100)}"`
+            );
+            const finalMessage = {
+              ...this._stateManager.state.messages.find(
+                (m) => m.id === assistantMessageId
+              )!,
+              content: fullResponse,
+              codeBlocks: this.extractCodeBlocks(fullResponse),
+              status: "delivered" as const,
+            };
+            this._stateManager.updateMessage(assistantMessageId, finalMessage);
+            this.sendToWebview({
+              type: "messageUpdated",
+              message: finalMessage,
+            });
+            console.log(
+              "Assistant message streaming completed:",
+              assistantMessageId
+            );
+          },
+          onError: (error: Error) => {
+            // Update message with error
+            const errorMessage = {
+              ...this._stateManager.state.messages.find(
+                (m) => m.id === assistantMessageId
+              )!,
+              content: `⚠️ Error: ${error.message}`,
+              status: "error" as const,
+            };
+            this._stateManager.updateMessage(assistantMessageId, errorMessage);
+            this.sendToWebview({
+              type: "messageUpdated",
+              message: errorMessage,
+            });
+            console.error("Streaming error:", error);
+          },
+        }
+      );
+
+      console.log(
+        "onMessageCallback returned response, length:",
+        response?.length || 0
+      );
+
+      console.log("Assistant message streaming completed:", assistantMessageId);
+
+      console.log("UPDATE CODE REACHED");
+      // For non-streaming responses, update the message with the response
+      const currentMessage = this._stateManager.state.messages.find(
+        (m) => m.id === assistantMessageId
+      );
+      console.log(
+        "Current message found:",
+        !!currentMessage,
+        "content length:",
+        currentMessage?.content?.length || 0
+      );
+      if (currentMessage && !currentMessage.content) {
+        console.log("Updating message with response, response:", response);
+        const finalMessage = {
+          ...currentMessage,
+          content: response || "",
+          codeBlocks: this.extractCodeBlocks(response || ""),
+          status: "delivered" as const,
+        };
+        this._stateManager.updateMessage(assistantMessageId, finalMessage);
+        this.sendToWebview({
+          type: "messageUpdated",
+          message: finalMessage,
+        });
+        console.log("Message updated for non-streaming response");
+      } else {
+        console.log(
+          "Message already has content or not found, skipping update"
+        );
+      }
     } catch (error) {
       const errorMessage: ChatMessage = {
         id: crypto.randomUUID(),
@@ -458,9 +583,36 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
     try {
       if (this._view?.webview) {
         this._view.webview.postMessage(message);
+        console.log(
+          "Message sent to webview:",
+          message.type,
+          "content length:",
+          message.message?.content?.length || 0
+        );
+        // Flush any queued messages
+        this.flushMessageQueue();
+      } else {
+        // Queue the message if webview is not available
+        this._messageQueue.push(message);
+        console.log("Message queued (webview not available):", message.type);
       }
     } catch (error) {
       console.error("Error sending message to webview:", error);
+    }
+  }
+
+  private flushMessageQueue() {
+    if (this._view?.webview && this._messageQueue.length > 0) {
+      console.log(`Flushing ${this._messageQueue.length} queued messages`);
+      while (this._messageQueue.length > 0) {
+        const queuedMessage = this._messageQueue.shift();
+        try {
+          this._view.webview.postMessage(queuedMessage);
+          console.log("Queued message sent:", queuedMessage.type);
+        } catch (error) {
+          console.error("Error sending queued message:", error);
+        }
+      }
     }
   }
 
@@ -535,6 +687,19 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
         .replace(/{{MAIN_JS}}/g, mainJsUri.toString());
 
       console.log("Placeholders replaced, final HTML length:", html.length);
+      console.log("Nonce used:", nonce);
+      console.log(
+        "HTML contains marked script with nonce:",
+        html.includes(`nonce="${nonce}"`) && html.includes("marked")
+      );
+      console.log(
+        "HTML contains hljs script with nonce:",
+        html.includes(`nonce="${nonce}"`) && html.includes("highlight")
+      );
+      console.log(
+        "CSP header:",
+        `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}' 'unsafe-inline'; img-src ${cspSource} https:; font-src ${cspSource};`
+      );
 
       // Update the webview with the loaded content
       if (this._view && this._view.webview === webview) {

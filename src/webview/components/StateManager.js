@@ -42,6 +42,14 @@ class StateManager {
     });
   }
 
+  updateMessage(messageId, updatedMessage) {
+    this.setState({
+      messages: this.state.messages.map((msg) =>
+        msg.id === messageId ? { ...msg, ...updatedMessage } : msg
+      ),
+    });
+  }
+
   clearMessages() {
     this.setState({ messages: [] });
   }

@@ -7,7 +7,7 @@ export interface ChatMessage {
   timestamp: number;
   codeBlocks?: CodeBlock[];
   attachedFiles?: { path: string; name: string }[];
-  status: "sending" | "delivered" | "error";
+  status: "sending" | "streaming" | "delivered" | "error";
   reactions?: Record<string, number>;
 }
 

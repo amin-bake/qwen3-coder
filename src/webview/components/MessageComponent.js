@@ -5,12 +5,32 @@ class MessageComponent {
     this.accessibility = accessibility;
     this.messagesContainer = null;
     this.emptyState = null;
+
+    // DEBUG: Check library availability at construction time
+    console.log("MessageComponent constructor - Library availability:");
+    console.log("- marked available:", typeof marked !== "undefined");
+    console.log("- hljs available:", typeof hljs !== "undefined");
+    if (typeof marked !== "undefined") {
+      console.log("- marked version:", marked.version || "unknown");
+    }
+    if (typeof hljs !== "undefined") {
+      console.log("- hljs version:", hljs.version || "unknown");
+    }
   }
 
   // Initialize with DOM elements
   init(elements) {
     this.messagesContainer = elements.messagesContainer;
     this.emptyState = elements.emptyState;
+
+    // DEBUG: Check library availability at init time
+    console.log("MessageComponent init - Library availability:");
+    console.log("- marked available:", typeof marked !== "undefined");
+    console.log("- hljs available:", typeof hljs !== "undefined");
+    console.log(
+      "- DOM elements ready:",
+      !!this.messagesContainer && !!this.emptyState
+    );
   }
 
   // Add a new message to the UI
@@ -52,8 +72,16 @@ class MessageComponent {
 
   // Create message element
   createMessageElement(message) {
+    console.log("=== CREATE MESSAGE ELEMENT START ===");
+    console.log(
+      "Creating element for message:",
+      message.id,
+      "role:",
+      message.role
+    );
+
     const messageDiv = document.createElement("div");
-    messageDiv.className = `message ${message.role}`;
+    messageDiv.className = `message ${message.role} ${message.status}`;
     messageDiv.dataset.messageId = message.id;
 
     const time = new Date(message.timestamp).toLocaleTimeString([], {
@@ -66,7 +94,10 @@ class MessageComponent {
         ? `<button class="action-button" data-action="regenerate" title="Regenerate response">🔄</button>`
         : "";
 
-    messageDiv.innerHTML = `
+    const renderedContent = this.renderMessageContent(message);
+    console.log("Rendered content HTML:", renderedContent);
+
+    const fullHtml = `
       <div class="message-content">
         <div class="message-header">
           <span>${
@@ -74,32 +105,80 @@ class MessageComponent {
           } • ${time}</span>
           ${headerActions}
         </div>
-        ${this.renderMessageContent(message)}
+        ${renderedContent}
       </div>
     `;
 
+    console.log("Full message HTML to set:", fullHtml);
+    messageDiv.innerHTML = fullHtml;
+
+    // Verify the HTML was set correctly
+    console.log("Element innerHTML after setting:", messageDiv.innerHTML);
+    console.log(
+      "Element contains rendered content:",
+      messageDiv.innerHTML.includes(renderedContent)
+    );
+
+    console.log("=== CREATE MESSAGE ELEMENT END ===");
     return messageDiv;
   }
 
   // Render message content with support for code blocks
   renderMessageContent(message) {
-    if (!message.content) return "";
+    console.log("=== RENDER MESSAGE CONTENT START ===");
+    console.log("Message object:", {
+      id: message.id,
+      role: message.role,
+      contentLength: message.content ? message.content.length : 0,
+      hasContent: !!message.content,
+    });
 
-    // Split content by code blocks and render appropriately
-    const parts = this.parseMessageContent(message.content);
-    return parts
-      .map((part) => {
-        if (part.type === "text") {
-          return `<div>${this.escapeHtml(part.content).replace(
-            /\n/g,
-            "<br>"
-          )}</div>`;
-        } else if (part.type === "code" && part.block) {
-          return this.renderCodeBlock(part.block);
-        }
-        return "";
-      })
-      .join("");
+    if (!message.content) {
+      console.log("No content to render, returning empty string");
+      return "";
+    }
+
+    console.log(
+      "Raw message content (first 200 chars):",
+      message.content.substring(0, 200)
+    );
+    console.log(
+      "Content contains markdown-like syntax:",
+      message.content.includes("**") ||
+        message.content.includes("*") ||
+        message.content.includes("#") ||
+        message.content.includes("-") ||
+        message.content.includes("`")
+    );
+
+    // Check library availability before rendering
+    console.log("Library availability at render time:");
+    console.log("- marked available:", typeof marked !== "undefined");
+    console.log("- hljs available:", typeof hljs !== "undefined");
+
+    // Log full content for debugging
+    console.log("Full message content length:", message.content.length);
+    console.log(
+      "Full message content (first 500 chars):",
+      message.content.substring(0, 500)
+    );
+    console.log(
+      "Full message content (last 500 chars):",
+      message.content.substring(Math.max(0, message.content.length - 500))
+    );
+
+    // Use marked to render the entire content, which handles code blocks automatically
+    const renderedHtml = this.renderMarkdown(message.content);
+    console.log("Rendered HTML length:", renderedHtml.length);
+    console.log(
+      "Rendered HTML preview (first 300 chars):",
+      renderedHtml.substring(0, 300)
+    );
+
+    const finalHtml = `<div>${renderedHtml}</div>`;
+    console.log("Final HTML to insert:", finalHtml);
+    console.log("=== RENDER MESSAGE CONTENT END ===");
+    return finalHtml;
   }
 
   // Parse message content for code blocks
@@ -237,6 +316,65 @@ class MessageComponent {
     `;
   }
 
+  // Update an existing message (for streaming)
+  updateMessage(updatedMessage) {
+    if (!this.messagesContainer) return;
+
+    console.log("=== UPDATE MESSAGE START ===");
+    console.log(
+      "Updating message:",
+      updatedMessage.id,
+      "status:",
+      updatedMessage.status
+    );
+
+    // Find the existing message element
+    const existingElement = this.messagesContainer.querySelector(
+      `[data-message-id="${updatedMessage.id}"]`
+    );
+
+    if (!existingElement) {
+      console.warn("Message element not found for update:", updatedMessage.id);
+      console.log("=== UPDATE MESSAGE END (NOT FOUND) ===");
+      return;
+    }
+
+    // Update the element classes to reflect new status
+    existingElement.className = `message ${updatedMessage.role} ${updatedMessage.status}`;
+
+    // Update the message content
+    const contentDiv = existingElement.querySelector(".message-content");
+    if (contentDiv) {
+      // Find the message body (the part with the actual content)
+      const messageBody = contentDiv.querySelector("div:last-child");
+      if (messageBody) {
+        // Re-render the message content
+        const renderedContent = this.renderMessageContent(updatedMessage);
+        messageBody.innerHTML = renderedContent;
+
+        // Scroll to bottom for streaming messages
+        if (updatedMessage.status === "streaming") {
+          this.scrollToBottom();
+        }
+
+        console.log("Message content updated successfully");
+      } else {
+        console.warn("Message body not found in content div");
+      }
+    } else {
+      console.warn("Message content div not found");
+    }
+
+    console.log("=== UPDATE MESSAGE END ===");
+  }
+
+  // Scroll to bottom of messages
+  scrollToBottom() {
+    if (this.messagesContainer) {
+      this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
+    }
+  }
+
   // Clear all messages and show empty state
   clearMessages() {
     if (!this.messagesContainer || !this.emptyState) return;
@@ -250,10 +388,180 @@ class MessageComponent {
     this.stateManager.clearMessages();
   }
 
-  // Scroll to bottom of messages
-  scrollToBottom() {
-    if (this.messagesContainer) {
-      this.messagesContainer.scrollTop = this.messagesContainer.scrollHeight;
+  // Render markdown content to HTML
+  renderMarkdown(content) {
+    console.log("=== RENDER MARKDOWN START ===");
+    console.log("Input content length:", content.length);
+    console.log(
+      "Input content preview:",
+      content.substring(0, 100) + (content.length > 100 ? "..." : "")
+    );
+
+    if (typeof marked === "undefined") {
+      console.warn("❌ Marked library not loaded, falling back to plain text");
+      console.log(
+        "Available global variables:",
+        Object.keys(window)
+          .filter((key) => key.includes("mark") || key.includes("hljs"))
+          .join(", ")
+      );
+      const fallback = this.escapeHtml(content).replace(/\n/g, "<br>");
+      console.log("Fallback HTML:", fallback.substring(0, 200) + "...");
+      console.log("=== RENDER MARKDOWN END (FALLBACK) ===");
+      return fallback;
+    }
+
+    if (typeof hljs === "undefined") {
+      console.warn(
+        "❌ Highlight.js library not loaded, falling back to plain text"
+      );
+      console.log(
+        "Available global variables:",
+        Object.keys(window)
+          .filter((key) => key.includes("mark") || key.includes("hljs"))
+          .join(", ")
+      );
+      const fallback = this.escapeHtml(content).replace(/\n/g, "<br>");
+      console.log("Fallback HTML:", fallback.substring(0, 200) + "...");
+      console.log("=== RENDER MARKDOWN END (FALLBACK) ===");
+      return fallback;
+    }
+
+    console.log(
+      "✅ Both libraries available, proceeding with markdown rendering"
+    );
+
+    try {
+      // Configure marked with sanitization for security
+      console.log("Configuring marked options...");
+
+      // Helper function for HTML escaping
+      const escapeHtml = (str) => {
+        if (typeof str !== "string") return "";
+        return str.replace(
+          /[&<>"']/g,
+          (m) =>
+            ({
+              "&": "&amp;",
+              "<": "&lt;",
+              ">": "&gt;",
+              '"': "&quot;",
+              "'": "&#39;",
+            }[m] || m)
+        );
+      };
+
+      const renderer = new marked.Renderer();
+      console.log("Created custom renderer");
+
+      // Custom renderer for code blocks to ensure proper highlighting
+      renderer.code = function (token) {
+        // Handle both old and new Marked.js API
+        let code, language;
+        if (typeof token === "object" && token !== null) {
+          // New API: token is an object
+          code = token.text || "";
+          language = token.lang || "";
+        } else {
+          // Old API: parameters passed directly
+          code = arguments[0] || "";
+          language = arguments[1] || "";
+        }
+
+        console.log(
+          `Rendering code block: lang=${language}, code type=${typeof code}, length=${
+            code?.length || "N/A"
+          }`
+        );
+
+        // Ensure code is a string
+        const codeStr = typeof code === "string" ? code : String(code || "");
+        const validLang =
+          language && hljs.getLanguage(language) ? language : "plaintext";
+        console.log(`Using language: ${validLang}`);
+
+        try {
+          const highlighted = hljs.highlight(codeStr, {
+            language: validLang,
+            ignoreUnescapedHTML: true, // Suppress security warnings for controlled content
+          }).value;
+          const result = `<pre><code class="hljs language-${validLang}">${highlighted}</code></pre>`;
+          console.log("Code block rendered successfully");
+          return result;
+        } catch (error) {
+          console.error("Highlight.js error:", error);
+          // Fallback to plain text
+          const escaped = escapeHtml(codeStr);
+          return `<pre><code class="hljs language-${validLang}">${escaped}</code></pre>`;
+        }
+      };
+
+      // Configure marked options
+      console.log("Setting marked options...");
+      const options = {
+        renderer: renderer,
+        highlight: (code, lang) => {
+          console.log(
+            `Highlight function called: lang=${lang}, code type=${typeof code}, length=${
+              code?.length || "N/A"
+            }`
+          );
+          const codeStr = typeof code === "string" ? code : String(code || "");
+          const validLang = lang && hljs.getLanguage(lang) ? lang : "plaintext";
+          console.log(`Highlighting with language: ${validLang}`);
+          try {
+            return hljs.highlight(codeStr, {
+              language: validLang,
+              ignoreUnescapedHTML: true, // Suppress security warnings for controlled content
+            }).value;
+          } catch (error) {
+            console.error("Highlight.js error in highlight function:", error);
+            return escapeHtml(codeStr);
+          }
+        },
+        langPrefix: "hljs language-",
+        pedantic: false,
+        gfm: true,
+        breaks: true,
+        sanitize: true, // Enable HTML sanitization
+        smartLists: true,
+        smartypants: false,
+        xhtml: false,
+      };
+      console.log("Marked options configured successfully");
+
+      console.log("Calling marked.parse()...");
+      const result = marked.parse(content, options);
+      console.log("Marked completed successfully");
+      console.log("Output length:", result.length);
+      console.log(
+        "Output preview:",
+        result.substring(0, 200) + (result.length > 200 ? "..." : "")
+      );
+
+      // Check if the output contains expected HTML tags
+      const hasHtmlTags = /<[^>]*>/.test(result);
+      const hasBoldTags = /<strong>|<b>/.test(result);
+      const hasEmTags = /<em>|<i>/.test(result);
+      const hasHeadingTags = /<h[1-6]>/.test(result);
+      console.log("HTML analysis:", {
+        hasHtmlTags,
+        hasBoldTags,
+        hasEmTags,
+        hasHeadingTags,
+        containsPlainMarkdown:
+          result.includes("**") || result.includes("*") || result.includes("#"),
+      });
+
+      console.log("=== RENDER MARKDOWN END (SUCCESS) ===");
+      return result;
+    } catch (error) {
+      console.error("❌ Markdown rendering failed:", error);
+      console.error("Error stack:", error.stack);
+      const fallback = this.escapeHtml(content).replace(/\n/g, "<br>");
+      console.log("Using fallback HTML:", fallback.substring(0, 200) + "...");
+      console.log("=== RENDER MARKDOWN END (ERROR) ===");
+      return fallback;
     }
   }
 

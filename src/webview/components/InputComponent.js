@@ -100,10 +100,7 @@ class InputComponent {
       status: "sending",
     };
 
-    // Update UI optimistically
-    this.messageComponent.addMessage(userMessage);
-
-    // Clear input
+    // Clear input (do this before sending to avoid UI issues)
     this.messageInput.value = "";
     this.messageInput.style.height = "auto";
     this.clearAttachedFiles();
