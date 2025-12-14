@@ -5,7 +5,7 @@
     <meta
       http-equiv="Content-Security-Policy"
       content="default-src 'none';
-    script-src 'nonce-{{NONCE}}' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net;
+    script-src 'nonce-{{NONCE}}' {{CSP_SOURCE}} 'unsafe-eval' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net;
     style-src 'nonce-{{NONCE}}' 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net;
     img-src {{CSP_SOURCE}} https: ;
     font-src {{CSP_SOURCE}};"
@@ -197,8 +197,27 @@
       aria-atomic="true"
     ></div>
 
-    <script nonce="{{NONCE}}">
-      {{JS}}
-    </script>
+    <!-- Load components synchronously -->
+    <script
+      nonce="{{NONCE}}"
+      src="{{BASE_URI}}/components/StateManager.js"
+    ></script>
+    <script
+      nonce="{{NONCE}}"
+      src="{{BASE_URI}}/components/AccessibilityComponent.js"
+    ></script>
+    <script
+      nonce="{{NONCE}}"
+      src="{{BASE_URI}}/components/MessageComponent.js"
+    ></script>
+    <script
+      nonce="{{NONCE}}"
+      src="{{BASE_URI}}/components/FileComponent.js"
+    ></script>
+    <script
+      nonce="{{NONCE}}"
+      src="{{BASE_URI}}/components/InputComponent.js"
+    ></script>
+    <script nonce="{{NONCE}}" src="{{MAIN_JS}}"></script>
   </body>
 </html>

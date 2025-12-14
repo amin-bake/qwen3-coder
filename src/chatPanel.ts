@@ -478,6 +478,8 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
     const nonce = crypto.randomBytes(16).toString("hex");
     const cspSource = webview.cspSource;
 
+    console.log("Starting async webview content loading");
+
     try {
       // Load HTML template
       const htmlPath = vscode.Uri.joinPath(
@@ -490,6 +492,8 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
         await vscode.workspace.fs.readFile(htmlPath)
       );
 
+      console.log("HTML template loaded, length:", html.length);
+
       // Load CSS
       const cssPath = vscode.Uri.joinPath(
         this.context.extensionUri,
@@ -501,28 +505,43 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
         await vscode.workspace.fs.readFile(cssPath)
       );
 
-      // Load JS
-      const jsPath = vscode.Uri.joinPath(
-        this.context.extensionUri,
-        "dist",
-        "webview",
-        "script.js"
+      console.log("CSS loaded, length:", css.length);
+
+      // Get base URI for component scripts
+      const baseUri = webview.asWebviewUri(
+        vscode.Uri.joinPath(this.context.extensionUri, "dist", "webview")
       );
-      const js = new TextDecoder().decode(
-        await vscode.workspace.fs.readFile(jsPath)
+
+      // Get main.js URI for script src
+      const mainJsUri = webview.asWebviewUri(
+        vscode.Uri.joinPath(
+          this.context.extensionUri,
+          "dist",
+          "webview",
+          "main.js"
+        )
       );
+
+      console.log("Base URI:", baseUri.toString());
+      console.log("Main JS URI:", mainJsUri.toString());
+      console.log("CSP Source:", cspSource);
 
       // Replace placeholders
       html = html
         .replace(/{{NONCE}}/g, nonce)
         .replace(/{{CSP_SOURCE}}/g, cspSource)
         .replace(/{{CSS}}/g, css)
-        .replace(/{{JS}}/g, js);
+        .replace(/{{BASE_URI}}/g, baseUri.toString())
+        .replace(/{{MAIN_JS}}/g, mainJsUri.toString());
+
+      console.log("Placeholders replaced, final HTML length:", html.length);
 
       // Update the webview with the loaded content
       if (this._view && this._view.webview === webview) {
         this._view.webview.html = html;
         console.log("Webview content updated with external files");
+      } else {
+        console.log("Webview reference not available for update");
       }
     } catch (error) {
       console.error("Failed to load webview content from files:", error);
