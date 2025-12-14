@@ -1,10 +1,15 @@
 // MessageComponent.js - Handles message rendering, creation, and management
+console.log("MessageComponent.js script loaded");
 class MessageComponent {
   constructor(stateManager, accessibility) {
     this.stateManager = stateManager;
     this.accessibility = accessibility;
     this.messagesContainer = null;
     this.emptyState = null;
+
+    // Throttling for markdown rendering during streaming
+    this.renderThrottleMap = new Map(); // messageId -> { buffer, timeoutId, lastRender }
+    this.RENDER_THROTTLE_MS = 150; // Render markdown every 150ms during streaming
 
     // DEBUG: Check library availability at construction time
     console.log("MessageComponent constructor - Library availability:");
@@ -317,9 +322,7 @@ class MessageComponent {
   }
 
   // Update an existing message (for streaming)
-  updateMessage(updatedMessage) {
-    if (!this.messagesContainer) return;
-
+  updateMessage(updatedMessage, isIncremental = false, newContent = null) {
     console.log("=== UPDATE MESSAGE START ===");
     console.log(
       "Updating message:",
@@ -327,6 +330,22 @@ class MessageComponent {
       "status:",
       updatedMessage.status
     );
+    console.log(
+      "isIncremental:",
+      isIncremental,
+      "newContent length:",
+      newContent?.length || 0
+    );
+    console.log("Message content length:", updatedMessage.content?.length || 0);
+    console.log(
+      "Message content preview:",
+      JSON.stringify(updatedMessage.content?.substring(0, 100))
+    );
+
+    if (!this.messagesContainer) {
+      console.log("No messagesContainer - returning early");
+      return;
+    }
 
     // Find the existing message element
     const existingElement = this.messagesContainer.querySelector(
@@ -339,6 +358,7 @@ class MessageComponent {
       return;
     }
 
+    console.log("Found existing message element, updating classes");
     // Update the element classes to reflect new status
     existingElement.className = `message ${updatedMessage.role} ${updatedMessage.status}`;
 
@@ -348,12 +368,36 @@ class MessageComponent {
       // Find the message body (the part with the actual content)
       const messageBody = contentDiv.querySelector("div:last-child");
       if (messageBody) {
-        // Re-render the message content
-        const renderedContent = this.renderMessageContent(updatedMessage);
-        messageBody.innerHTML = renderedContent;
+        console.log("Found message body, processing content update");
+        if (
+          isIncremental &&
+          newContent &&
+          updatedMessage.status === "streaming"
+        ) {
+          // Incremental update for streaming - append new content
+          console.log("Calling appendIncrementalContent for streaming message");
+          this.appendIncrementalContent(
+            messageBody,
+            newContent,
+            updatedMessage.id
+          );
+        } else {
+          // Final render for non-streaming updates or completion
+          console.log("Processing non-incremental update");
+          if (updatedMessage.status !== "streaming") {
+            // Finalize any pending streaming render
+            console.log("Finalizing streaming render for completed message");
+            this.finalizeStreamingRender(updatedMessage.id);
+          }
+          // Full re-render for non-streaming updates
+          console.log("Performing full re-render");
+          const renderedContent = this.renderMessageContent(updatedMessage);
+          messageBody.innerHTML = renderedContent;
+        }
 
         // Scroll to bottom for streaming messages
         if (updatedMessage.status === "streaming") {
+          console.log("Scrolling to bottom for streaming message");
           this.scrollToBottom();
         }
 
@@ -368,6 +412,173 @@ class MessageComponent {
     console.log("=== UPDATE MESSAGE END ===");
   }
 
+  // Append incremental content during streaming for better performance
+  appendIncrementalContent(messageBody, newContent, messageId) {
+    console.log("=== APPEND INCREMENTAL CONTENT START ===");
+    console.log(
+      "New content to append:",
+      JSON.stringify(newContent),
+      "for message:",
+      messageId
+    );
+    console.log(
+      "Current messageBody textContent length:",
+      messageBody.textContent?.length || 0
+    );
+    console.log(
+      "Current messageBody innerHTML length:",
+      messageBody.innerHTML?.length || 0
+    );
+
+    // Get or create throttle entry for this message
+    let throttleEntry = this.renderThrottleMap.get(messageId);
+    if (!throttleEntry) {
+      throttleEntry = {
+        buffer: "",
+        fullText: "",
+        timeoutId: null,
+        lastRender: Date.now(),
+      };
+      this.renderThrottleMap.set(messageId, throttleEntry);
+      console.log("Created new throttle entry for message:", messageId);
+    } else {
+      console.log(
+        "Using existing throttle entry for message:",
+        messageId,
+        "buffer length:",
+        throttleEntry.buffer.length
+      );
+    }
+
+    // Add new content to buffer and full text
+    throttleEntry.buffer += newContent;
+    throttleEntry.fullText += newContent;
+    console.log(
+      "Buffer after adding content:",
+      throttleEntry.buffer.length,
+      "chars, fullText:",
+      throttleEntry.fullText.length,
+      "chars"
+    );
+
+    // Clear any existing timeout
+    if (throttleEntry.timeoutId) {
+      console.log("Clearing existing timeout for message:", messageId);
+      clearTimeout(throttleEntry.timeoutId);
+    }
+
+    // Schedule throttled markdown rendering
+    const timeSinceLastRender = Date.now() - throttleEntry.lastRender;
+    const delay = Math.max(0, this.RENDER_THROTTLE_MS - timeSinceLastRender);
+    console.log(
+      "Scheduling throttled render - time since last:",
+      timeSinceLastRender,
+      "ms, delay:",
+      delay,
+      "ms"
+    );
+
+    throttleEntry.timeoutId = setTimeout(() => {
+      console.log(
+        "Timeout fired for message:",
+        messageId,
+        "- calling performThrottledRender"
+      );
+      this.performThrottledRender(messageBody, messageId);
+    }, delay);
+
+    console.log("Incremental content buffered, markdown render scheduled");
+    console.log("=== APPEND INCREMENTAL CONTENT END ===");
+  }
+
+  // Perform throttled markdown rendering
+  performThrottledRender(messageBody, messageId) {
+    const throttleEntry = this.renderThrottleMap.get(messageId);
+    if (!throttleEntry || !throttleEntry.buffer) {
+      console.log("=== PERFORM THROTTLED RENDER SKIPPED ===");
+      console.log("No throttle entry or empty buffer for message:", messageId);
+      return;
+    }
+
+    console.log("=== PERFORM THROTTLED RENDER START ===");
+    console.log("Rendering markdown for message:", messageId);
+    console.log("Buffer length:", throttleEntry.buffer.length, "chars");
+    console.log(
+      "Buffer content preview:",
+      JSON.stringify(throttleEntry.buffer.substring(0, 100))
+    );
+
+    // Get current content and render markdown
+    const currentText = throttleEntry.fullText;
+    console.log("Current fullText length:", currentText.length, "chars");
+    console.log(
+      "Current innerHTML length:",
+      messageBody.innerHTML?.length || 0,
+      "chars"
+    );
+
+    console.log("Calling renderMarkdown with text length:", currentText.length);
+    const renderedHtml = this.renderMarkdown(currentText);
+    console.log("renderMarkdown returned HTML length:", renderedHtml.length);
+
+    // Update DOM with rendered markdown
+    console.log("Setting innerHTML with rendered markdown");
+    messageBody.innerHTML = renderedHtml;
+    console.log("innerHTML set successfully");
+
+    // Update throttle tracking
+    throttleEntry.lastRender = Date.now();
+    throttleEntry.buffer = ""; // Clear buffer after rendering
+    throttleEntry.timeoutId = null;
+
+    console.log(
+      "Throttled markdown render completed - buffer cleared, timeout cleared"
+    );
+    console.log("=== PERFORM THROTTLED RENDER END ===");
+  }
+
+  // Finalize streaming render - render any remaining buffered content immediately
+  finalizeStreamingRender(messageId) {
+    console.log("=== FINALIZE STREAMING RENDER START ===");
+    console.log("Finalizing render for message:", messageId);
+
+    // Find the message element
+    const messageElement = this.messagesContainer?.querySelector(
+      `[data-message-id="${messageId}"]`
+    );
+    if (!messageElement) {
+      console.warn("Message element not found for finalization:", messageId);
+      return;
+    }
+
+    const messageBody = messageElement.querySelector(
+      ".message-content div:last-child"
+    );
+    if (!messageBody) {
+      console.warn("Message body not found for finalization:", messageId);
+      return;
+    }
+
+    // Clear any pending throttled render
+    const throttleEntry = this.renderThrottleMap.get(messageId);
+    if (throttleEntry?.timeoutId) {
+      clearTimeout(throttleEntry.timeoutId);
+    }
+
+    // Perform immediate final render
+    const currentText = throttleEntry
+      ? throttleEntry.fullText
+      : messageBody.textContent || "";
+    const renderedHtml = this.renderMarkdown(currentText);
+    messageBody.innerHTML = renderedHtml;
+
+    // Clean up throttle entry
+    this.renderThrottleMap.delete(messageId);
+
+    console.log("Streaming render finalized");
+    console.log("=== FINALIZE STREAMING RENDER END ===");
+  }
+
   // Scroll to bottom of messages
   scrollToBottom() {
     if (this.messagesContainer) {
@@ -379,6 +590,9 @@ class MessageComponent {
   clearMessages() {
     if (!this.messagesContainer || !this.emptyState) return;
 
+    // Clear any pending throttled renders
+    this.clearAllThrottledRenders();
+
     // Remove all message elements but keep empty-state
     const messageElements = this.messagesContainer.querySelectorAll(".message");
     messageElements.forEach((el) => el.remove());
@@ -386,6 +600,20 @@ class MessageComponent {
     // Show the empty state
     this.emptyState.style.display = "flex";
     this.stateManager.clearMessages();
+  }
+
+  // Clear all pending throttled renders to prevent memory leaks
+  clearAllThrottledRenders() {
+    console.log("=== CLEAR ALL THROTTLED RENDERS START ===");
+    for (const [messageId, throttleEntry] of this.renderThrottleMap) {
+      if (throttleEntry.timeoutId) {
+        clearTimeout(throttleEntry.timeoutId);
+        console.log("Cleared timeout for message:", messageId);
+      }
+    }
+    this.renderThrottleMap.clear();
+    console.log("All throttled renders cleared");
+    console.log("=== CLEAR ALL THROTTLED RENDERS END ===");
   }
 
   // Render markdown content to HTML
@@ -583,4 +811,6 @@ class MessageComponent {
 }
 
 // Export for use in other components
+// Export for use in other components
+console.log("MessageComponent loaded and assigned to window");
 window.MessageComponent = MessageComponent;

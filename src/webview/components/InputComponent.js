@@ -1,4 +1,5 @@
 // InputComponent.js - Handles input field, send button, and input-related functionality
+console.log("InputComponent.js script loaded");
 class InputComponent {
   constructor(stateManager, accessibility, messageComponent, vscode) {
     this.stateManager = stateManager;
@@ -195,4 +196,5 @@ class InputComponent {
 }
 
 // Export for use in other components
+console.log("InputComponent loaded and assigned to window");
 window.InputComponent = InputComponent;

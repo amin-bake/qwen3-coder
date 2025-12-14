@@ -270,7 +270,7 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
         userMessage.attachedFiles,
         {
           onToken: (token: string) => {
-            // Update the streaming message with new token
+            // Update the streaming message incrementally with new token
             const currentMessage = this._stateManager.state.messages.find(
               (m) => m.id === assistantMessageId
             );
@@ -284,9 +284,11 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
                 assistantMessageId,
                 updatedMessage
               );
+              // Send incremental update to webview
               this.sendToWebview({
-                type: "messageUpdated",
+                type: "messageUpdatedIncremental",
                 message: updatedMessage,
+                newContent: token,
               });
               console.log(
                 `Streaming token received, content length: ${updatedMessage.content.length}`
@@ -347,37 +349,6 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
       );
 
       console.log("Assistant message streaming completed:", assistantMessageId);
-
-      console.log("UPDATE CODE REACHED");
-      // For non-streaming responses, update the message with the response
-      const currentMessage = this._stateManager.state.messages.find(
-        (m) => m.id === assistantMessageId
-      );
-      console.log(
-        "Current message found:",
-        !!currentMessage,
-        "content length:",
-        currentMessage?.content?.length || 0
-      );
-      if (currentMessage && !currentMessage.content) {
-        console.log("Updating message with response, response:", response);
-        const finalMessage = {
-          ...currentMessage,
-          content: response || "",
-          codeBlocks: this.extractCodeBlocks(response || ""),
-          status: "delivered" as const,
-        };
-        this._stateManager.updateMessage(assistantMessageId, finalMessage);
-        this.sendToWebview({
-          type: "messageUpdated",
-          message: finalMessage,
-        });
-        console.log("Message updated for non-streaming response");
-      } else {
-        console.log(
-          "Message already has content or not found, skipping update"
-        );
-      }
     } catch (error) {
       const errorMessage: ChatMessage = {
         id: crypto.randomUUID(),
@@ -399,7 +370,7 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
 
   private extractCodeBlocks(content: string): CodeBlock[] {
     try {
-      const codeBlockRegex = /```(\w+)?\\n([\\s\\S]+?)```/g;
+      const codeBlockRegex = /```(\w+)?\n([\s\S]+?)```/g;
       const blocks: CodeBlock[] = [];
       let match;
       let lastIndex = 0;
@@ -677,6 +648,10 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
       console.log("Base URI:", baseUri.toString());
       console.log("Main JS URI:", mainJsUri.toString());
       console.log("CSP Source:", cspSource);
+      console.log(
+        "HTML before replacements (contains {{BASE_URI}}?):",
+        html.includes("{{BASE_URI}}")
+      );
 
       // Replace placeholders
       html = html
@@ -686,19 +661,15 @@ export class ChatPanelProvider implements vscode.WebviewViewProvider {
         .replace(/{{BASE_URI}}/g, baseUri.toString())
         .replace(/{{MAIN_JS}}/g, mainJsUri.toString());
 
-      console.log("Placeholders replaced, final HTML length:", html.length);
-      console.log("Nonce used:", nonce);
       console.log(
-        "HTML contains marked script with nonce:",
-        html.includes(`nonce="${nonce}"`) && html.includes("marked")
+        "HTML after replacements (first 500 chars):",
+        html.substring(0, 500)
       );
+      console.log("BASE_URI used:", baseUri.toString());
+      console.log("MAIN_JS used:", mainJsUri.toString());
       console.log(
-        "HTML contains hljs script with nonce:",
-        html.includes(`nonce="${nonce}"`) && html.includes("highlight")
-      );
-      console.log(
-        "CSP header:",
-        `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}' 'unsafe-inline'; img-src ${cspSource} https:; font-src ${cspSource};`
+        "HTML after replacements contains {{BASE_URI}}?:",
+        html.includes("{{BASE_URI}}")
       );
 
       // Update the webview with the loaded content

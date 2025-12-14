@@ -23,7 +23,28 @@
       "InputComponent",
     ];
 
+    let checkCount = 0;
+    const maxChecks = 500; // Prevent infinite loop
+
     const checkComponents = () => {
+      checkCount++;
+      if (checkCount > maxChecks) {
+        console.error(
+          "Max component checks reached, stopping. Components may have failed to load."
+        );
+        return;
+      }
+      const componentStatus = {};
+      requiredComponents.forEach((comp) => {
+        componentStatus[comp] = {
+          exists: !!window[comp],
+          type: typeof window[comp],
+          value: window[comp] ? "defined" : "undefined",
+        };
+      });
+
+      console.log("Detailed component status:", componentStatus);
+
       const loadedComponents = requiredComponents.filter(
         (comp) => window[comp]
       );
@@ -50,7 +71,10 @@
       if (loadedComponents.length === requiredComponents.length) {
         initializeApplication();
       } else {
-        console.log("Waiting for components to load...");
+        if (checkCount % 100 === 0) {
+          // Log every 100 checks to reduce spam
+          console.log(`Still waiting for components... (check ${checkCount})`);
+        }
         // Add a timeout to prevent infinite waiting
         setTimeout(checkComponents, 10);
       }
@@ -385,7 +409,11 @@
   // Handle messages from extension
   window.addEventListener("message", (event) => {
     const message = event.data;
-    console.log("Received message from extension:", message.type);
+    console.log(
+      "📨 MAIN.JS received message:",
+      message.type,
+      message.message?.id || "no id"
+    );
 
     switch (message.type) {
       case "fullStateUpdate":
@@ -443,6 +471,30 @@
           stateManager.updateMessage(message.message.id, message.message);
         } else {
           console.log("Message not found for update");
+        }
+        break;
+
+      case "messageUpdatedIncremental":
+        // Update existing message incrementally (for streaming performance)
+        console.log(
+          "Received messageUpdatedIncremental for message:",
+          message.message.id,
+          "new content length:",
+          message.newContent?.length || 0
+        );
+        const incrementalMessage = stateManager
+          .getState()
+          .messages.find((m) => m.id === message.message.id);
+        if (incrementalMessage) {
+          console.log("Updating existing message incrementally");
+          messageComponent.updateMessage(
+            message.message,
+            true,
+            message.newContent
+          );
+          stateManager.updateMessage(message.message.id, message.message);
+        } else {
+          console.log("Message not found for incremental update");
         }
         break;
 

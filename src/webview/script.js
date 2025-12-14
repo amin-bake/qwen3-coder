@@ -1,4 +1,10 @@
 (function () {
+  // Check if new component system is loaded - if so, don't run old script
+  if (window.MessageComponent || window.StateManager) {
+    console.log("New component system detected, skipping old script.js");
+    return;
+  }
+
   const vscode = acquireVsCodeApi();
   const state = {
     messages: [],
@@ -363,6 +369,15 @@
   }
 
   function addMessage(message) {
+    console.log(
+      "🚨 SCRIPT.JS ADDMESSAGE CALLED - This should NOT happen if MessageComponent is working!"
+    );
+    console.log(
+      "Message details:",
+      message.id,
+      message.role,
+      message.content?.substring(0, 50)
+    );
     // Hide empty-state
     if (elements.emptyState.style.display !== "none") {
       elements.emptyState.style.display = "none";

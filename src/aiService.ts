@@ -237,6 +237,8 @@ export class AIService {
     return new Promise(async (resolve, reject) => {
       let fullResponse = "";
       let buffer = ""; // Buffer to accumulate partial data
+      let expectedSequence = 0; // Track expected sequence number
+      const pendingTokens = new Map<number, string>(); // Store out-of-order tokens
 
       try {
         const logTime = new Date().toISOString();
@@ -287,8 +289,17 @@ export class AIService {
               if (content !== undefined && content !== null) {
                 const contentStr =
                   typeof content === "string" ? content : String(content);
-                fullResponse += contentStr;
-                streamOptions.onToken?.(contentStr);
+
+                // Process token with sequence ordering
+                this.processTokenInOrder(
+                  contentStr,
+                  expectedSequence,
+                  pendingTokens,
+                  (token) => {
+                    fullResponse += token;
+                    streamOptions.onToken?.(token);
+                  }
+                );
               }
             } catch (e) {
               console.error("Error parsing stream data:", e);
@@ -324,14 +335,32 @@ export class AIService {
                 if (content !== undefined && content !== null) {
                   const contentStr =
                     typeof content === "string" ? content : String(content);
-                  fullResponse += contentStr;
-                  streamOptions.onToken?.(contentStr);
+
+                  // Process remaining tokens
+                  this.processTokenInOrder(
+                    contentStr,
+                    expectedSequence,
+                    pendingTokens,
+                    (token) => {
+                      fullResponse += token;
+                      streamOptions.onToken?.(token);
+                    }
+                  );
                 }
               } catch (e) {
                 console.error("Error parsing remaining buffer data:", e);
                 console.error("Raw buffer data:", data.substring(0, 200));
               }
             }
+          }
+
+          // Process any remaining pending tokens in order
+          while (pendingTokens.has(expectedSequence)) {
+            const token = pendingTokens.get(expectedSequence)!;
+            fullResponse += token;
+            streamOptions.onToken?.(token);
+            pendingTokens.delete(expectedSequence);
+            expectedSequence++;
           }
 
           if (fullResponse) {
@@ -365,6 +394,18 @@ export class AIService {
     }
 
     throw new Error("Invalid response format from API");
+  }
+
+  private processTokenInOrder(
+    token: string,
+    expectedSequence: number,
+    pendingTokens: Map<number, string>,
+    onProcess: (token: string) => void
+  ): number {
+    // For now, we'll assume tokens arrive in order since OpenRouter API should provide them sequentially
+    // But we keep the structure for future enhancements if needed
+    onProcess(token);
+    return expectedSequence + 1;
   }
 
   private handleError(error: unknown): string {

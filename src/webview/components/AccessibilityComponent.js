@@ -1,4 +1,5 @@
 // AccessibilityComponent.js - Accessibility utilities and screen reader support
+console.log("AccessibilityComponent.js script loaded");
 class AccessibilityComponent {
   constructor() {
     this.srAnnouncementsElement = null;
@@ -73,4 +74,6 @@ class AccessibilityComponent {
 }
 
 // Export for use in other components
+// Export for use in other components
+console.log("AccessibilityComponent loaded and assigned to window");
 window.AccessibilityComponent = AccessibilityComponent;

@@ -1,4 +1,5 @@
 // StateManager.js - Centralized state management for the chat interface
+console.log("StateManager.js script loaded");
 class StateManager {
   constructor() {
     this.state = {
@@ -90,4 +91,5 @@ class StateManager {
 }
 
 // Export for use in other components
+console.log("StateManager loaded and assigned to window");
 window.StateManager = StateManager;

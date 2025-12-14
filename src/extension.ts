@@ -771,6 +771,30 @@ export class Qwen3Extension {
       this.logger.appendLine(`[${new Date().toISOString()}] ${message}`);
     }
   }
+
+  public deactivate() {
+    // Dispose of all terminals to prevent memory leaks
+    this.terminals.forEach((terminal) => {
+      try {
+        terminal.dispose();
+      } catch (error) {
+        console.error("Error disposing terminal:", error);
+      }
+    });
+    this.terminals.clear();
+
+    // Dispose of status bar
+    if (this.statusBar) {
+      this.statusBar.dispose();
+    }
+
+    // Dispose of logger
+    if (this.logger) {
+      this.logger.dispose();
+    }
+
+    console.log("Qwen3 Extension deactivated and resources cleaned up");
+  }
 }
 
 // Activation function
@@ -778,6 +802,11 @@ export function activate(context: vscode.ExtensionContext) {
   console.log("Qwen3 Coder extension activated");
   const extension = new Qwen3Extension(context);
   extension.activate();
+  return extension; // Return extension instance for deactivation
 }
 
-export function deactivate() {}
+export function deactivate(extension?: Qwen3Extension) {
+  if (extension) {
+    extension.deactivate();
+  }
+}

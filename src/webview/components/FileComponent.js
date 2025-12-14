@@ -1,4 +1,5 @@
 // FileComponent.js - Handles file attachment management and UI
+console.log("FileComponent.js script loaded");
 class FileComponent {
   constructor(stateManager, accessibility) {
     this.stateManager = stateManager;
@@ -122,4 +123,6 @@ class FileComponent {
 }
 
 // Export for use in other components
+// Export for use in other components
+console.log("FileComponent loaded and assigned to window");
 window.FileComponent = FileComponent;
