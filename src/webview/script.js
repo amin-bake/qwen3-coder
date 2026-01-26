@@ -1,4 +1,10 @@
 (function () {
+  // Check if new component system is loaded - if so, don't run old script
+  if (window.MessageComponent || window.StateManager) {
+    console.log("New component system detected, skipping old script.js");
+    return;
+  }
+
   const vscode = acquireVsCodeApi();
   const state = {
     messages: [],
@@ -8,15 +14,50 @@
     lastMessageId: null,
   };
 
-  const elements = {
-    messagesContainer: document.getElementById("messagesContainer"),
-    emptyState: document.getElementById("emptyState"),
-    messageInput: document.getElementById("messageInput"),
-    sendButton: document.getElementById("sendButton"),
-    attachFileBtn: document.getElementById("attachFileBtn"),
-    clearHistoryBtn: document.getElementById("clearHistoryBtn"),
-    typingIndicator: document.getElementById("typingIndicator"),
-    attachedFilesContainer: document.getElementById("attachedFilesContainer"),
+  let elements = {}; // Will be populated after DOM ready
+
+  // Accessibility utilities
+  const a11y = {
+    announce: (message, priority = "polite") => {
+      if (elements.srAnnouncements) {
+        elements.srAnnouncements.setAttribute("aria-live", priority);
+        elements.srAnnouncements.textContent = message;
+        // Clear after announcement
+        setTimeout(() => {
+          elements.srAnnouncements.textContent = "";
+        }, 1000);
+      }
+    },
+
+    focusElement: (element, delay = 0) => {
+      if (delay > 0) {
+        setTimeout(() => element.focus(), delay);
+      } else {
+        element.focus();
+      }
+    },
+
+    trapFocus: (container, event) => {
+      const focusableElements = container.querySelectorAll(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
+      );
+      const firstElement = focusableElements[0];
+      const lastElement = focusableElements[focusableElements.length - 1];
+
+      if (event.key === "Tab") {
+        if (event.shiftKey) {
+          if (document.activeElement === firstElement) {
+            event.preventDefault();
+            lastElement.focus();
+          }
+        } else {
+          if (document.activeElement === lastElement) {
+            event.preventDefault();
+            firstElement.focus();
+          }
+        }
+      }
+    },
   };
 
   // Get file icon based on extension
@@ -52,7 +93,18 @@
 
   function init() {
     console.log("Webview initialized");
-    initEventListeners();
+
+    // Ensure DOM is ready
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", () => {
+        initEventListeners();
+      });
+    } else {
+      initEventListeners();
+    }
+
+    // Initialize button states after elements are ready
+    handleInputChange();
 
     // Ensure hljs is loaded before using it
     if (typeof hljs !== "undefined") {
@@ -66,28 +118,85 @@
     // Request initial state from extension
     vscode.postMessage({ type: "initialized" });
 
-    // Auto-focus input
+    // Initialize accessibility features
+    // handleInputChange(); // Moved to after initEventListeners
+
+    // Accessibility: Announce initialization and focus management
+    a11y.announce(
+      "Qwen3 chat interface loaded. Use Tab to navigate, Enter to send messages.",
+      "assertive"
+    );
+
+    // Auto-focus input with delay for better UX
     setTimeout(() => {
-      elements.messageInput.focus();
-    }, 300);
+      if (elements.messageInput) {
+        elements.messageInput.focus();
+        a11y.announce(
+          "Message input focused. Type your message or use Tab to navigate suggestions.",
+          "polite"
+        );
+      }
+    }, 500);
   }
 
   function initEventListeners() {
+    // Populate elements after DOM is ready
+    elements = {
+      messagesContainer: document.getElementById("main-content"),
+      emptyState: document.getElementById("emptyState"),
+      messageInput: document.getElementById("messageInput"),
+      sendButton: document.getElementById("sendButton"),
+      attachFileBtn: document.getElementById("attachFileBtn"),
+      clearHistoryBtn: document.getElementById("clearHistoryBtn"),
+      typingIndicator: document.getElementById("typingIndicator"),
+      attachedFilesContainer: document.getElementById("attachedFilesContainer"),
+      srAnnouncements: document.getElementById("sr-announcements"),
+    };
+
+    // Check if all required elements exist
+    if (
+      !elements.sendButton ||
+      !elements.attachFileBtn ||
+      !elements.clearHistoryBtn ||
+      !elements.messageInput ||
+      !elements.messagesContainer
+    ) {
+      console.error("Required DOM elements not found:", {
+        sendButton: !!elements.sendButton,
+        attachFileBtn: !!elements.attachFileBtn,
+        clearHistoryBtn: !!elements.clearHistoryBtn,
+        messageInput: !!elements.messageInput,
+        messagesContainer: !!elements.messagesContainer,
+      });
+      return;
+    }
+
     elements.sendButton.addEventListener("click", sendMessage);
     elements.attachFileBtn.addEventListener("click", attachCurrentFile);
     elements.clearHistoryBtn.addEventListener("click", clearHistory);
     elements.messageInput.addEventListener("keydown", handleKeydown);
+    elements.messageInput.addEventListener("input", handleInputChange);
     elements.messageInput.addEventListener("input", autoResizeTextarea);
     // Initial resize in case of pre-filled content
     autoResizeTextarea.call(elements.messageInput);
 
-    // Suggestion cards
-    document.querySelectorAll(".suggestion-card").forEach((card) => {
+    // Accessibility: Keyboard navigation for suggestion cards
+    document.querySelectorAll(".suggestion-card").forEach((card, index) => {
       card.addEventListener("click", () => {
+        console.log("Suggestion card clicked:", card.dataset.suggestion);
         const suggestion = card.dataset.suggestion;
         elements.messageInput.value = suggestion;
         elements.messageInput.focus();
         autoResizeTextarea.call(elements.messageInput);
+        handleInputChange(); // Update send button state
+        a11y.announce(`Selected suggestion: ${suggestion}`);
+      });
+
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          card.click();
+        }
       });
     });
 
@@ -166,10 +275,27 @@
     }
   }
 
+  function handleInputChange() {
+    const hasContent = elements.messageInput.value.trim().length > 0;
+    elements.sendButton.disabled = !hasContent || state.isProcessing;
+
+    // Update accessibility attributes
+    if (hasContent) {
+      elements.sendButton.removeAttribute("aria-describedby");
+    } else {
+      elements.sendButton.setAttribute(
+        "aria-describedby",
+        "send-button-status"
+      );
+      document.getElementById("send-button-status").textContent =
+        "Button is disabled when message input is empty";
+    }
+  }
+
   function autoResizeTextarea() {
     const textarea = this || elements.messageInput;
     if (!textarea) {
-        return;
+      return;
     }
 
     // Reset height to recalculate scrollHeight
@@ -179,10 +305,20 @@
   }
 
   async function sendMessage() {
+    console.log("sendMessage called");
     const content = elements.messageInput.value.trim();
     if (!content || state.isProcessing) {
-        return;
+      if (state.isProcessing) {
+        a11y.announce(
+          "Please wait for the current message to complete.",
+          "assertive"
+        );
+      }
+      return;
     }
+
+    // Accessibility: Announce message sending
+    a11y.announce("Sending message to AI assistant.", "assertive");
 
     // Generate unique ID to prevent duplicates
     const messageId =
@@ -202,10 +338,13 @@
     elements.messageInput.style.height = "auto";
     clearAttachedFiles();
 
-    // Disable UI during processing
+    // Disable UI during processing with accessibility updates
     state.isProcessing = true;
     elements.sendButton.disabled = true;
     elements.attachFileBtn.disabled = true;
+    elements.sendButton.setAttribute("aria-describedby", "send-button-status");
+    document.getElementById("send-button-status").textContent =
+      "Sending message...";
     state.lastMessageId = messageId;
 
     // Send to extension, include messageId
@@ -218,16 +357,27 @@
   }
 
   function attachCurrentFile() {
+    console.log("attachCurrentFile called");
     vscode.postMessage({ type: "attachFile" });
   }
 
   function clearHistory() {
+    console.log("clearHistory called - sending to extension");
     // VS Code webviews are sandboxed and do not allow confirm().
     // Clear history immediately when Clear is clicked.
     vscode.postMessage({ type: "clearHistory" });
   }
 
   function addMessage(message) {
+    console.log(
+      "🚨 SCRIPT.JS ADDMESSAGE CALLED - This should NOT happen if MessageComponent is working!"
+    );
+    console.log(
+      "Message details:",
+      message.id,
+      message.role,
+      message.content?.substring(0, 50)
+    );
     // Hide empty-state
     if (elements.emptyState.style.display !== "none") {
       elements.emptyState.style.display = "none";
@@ -407,14 +557,34 @@
     // Apply syntax highlighting with fallback
     let highlightedCode = escapeHtml(block.code);
     if (typeof hljs !== "undefined") {
-      try {
-        const result = hljs.highlight(block.code, {
-          language: block.language,
-          ignoreIllegals: true,
-        });
-        highlightedCode = result.value;
-      } catch (error) {
-        console.warn("Syntax highlighting failed, using plain text:", error);
+      // Skip highlighting for diagram languages that aren't supported
+      const skipHighlighting = [
+        "mermaid",
+        "plantuml",
+        "graphviz",
+        "ditaa",
+        "nomnoml",
+        "erd",
+        "dot",
+      ].includes(block.language.toLowerCase());
+
+      if (!skipHighlighting) {
+        try {
+          const result = hljs.highlight(block.code, {
+            language: block.language,
+            ignoreIllegals: true,
+          });
+          highlightedCode = result.value;
+        } catch (error) {
+          console.warn(
+            `Syntax highlighting failed for ${block.language}, using plain text:`,
+            error
+          );
+        }
+      } else {
+        console.log(
+          `Skipping syntax highlighting for diagram language: ${block.language}`
+        );
       }
     }
 
@@ -460,9 +630,23 @@
   }
 
   function clearMessages() {
-    elements.messagesContainer.innerHTML = "";
-    elements.emptyState.style.display = "flex";
-    state.messages = [];
+    console.log(
+      "clearMessages called - clearing messages and showing empty state"
+    );
+    console.log("elements.emptyState exists:", !!elements.emptyState);
+    if (elements.emptyState) {
+      // Remove all message elements but keep the empty state
+      const messageElements =
+        elements.messagesContainer.querySelectorAll(".message");
+      messageElements.forEach((el) => el.remove());
+
+      // Show the empty state
+      elements.emptyState.style.display = "flex";
+      state.messages = [];
+      console.log("Messages cleared, empty state shown");
+    } else {
+      console.error("elements.emptyState is null!");
+    }
   }
 
   function clearAttachedFiles() {
@@ -478,7 +662,7 @@
   function showTypingIndicator(show) {
     elements.typingIndicator.classList.toggle("active", show);
     if (show) {
-        scrollToBottom();
+      scrollToBottom();
     }
   }
 
@@ -500,7 +684,7 @@
   // Security: Escape HTML to prevent XSS
   function escapeHtml(str) {
     if (typeof str !== "string") {
-        return "";
+      return "";
     }
     return str.replace(
       /[&<>"']/g,
@@ -524,10 +708,20 @@
   window.addEventListener("message", (event) => {
     const message = event.data;
 
-    console.log("Received message from extension:", message.type);
+    console.log("Received message from extension:", message.type, message);
 
     switch (message.type) {
       case "fullStateUpdate":
+        // Ensure elements are initialized before processing state update
+        if (!elements.messagesContainer) {
+          console.log("Elements not ready, deferring state update");
+          // Retry after a short delay
+          setTimeout(() => {
+            window.postMessage(message, "*");
+          }, 100);
+          break;
+        }
+
         state.workspaceKey = message.workspace;
         state.isProcessing = message.isProcessing || false;
         clearMessages();
@@ -537,22 +731,46 @@
             state.messages.push(msg);
           }
         });
+        console.log("State updated with", message.messages.length, "messages");
         break;
 
       case "messageAdded":
         if (!state.messages.some((m) => m.id === message.message.id)) {
           addMessage(message.message);
           state.messages.push(message.message);
+
+          // Accessibility: Announce new messages
+          const isUserMessage = message.message.role === "user";
+          const announcement = isUserMessage
+            ? "Your message sent"
+            : `AI responded: ${message.message.content.substring(0, 100)}${
+                message.message.content.length > 100 ? "..." : ""
+              }`;
+          a11y.announce(announcement, isUserMessage ? "polite" : "assertive");
         }
         break;
 
       case "clearHistory":
+        console.log("Webview received clearHistory message");
+        // Ensure elements are initialized before clearing
+        if (!elements.messagesContainer || !elements.emptyState) {
+          console.log("Elements not ready for clearHistory, deferring");
+          setTimeout(() => {
+            window.postMessage(message, "*");
+          }, 100);
+          break;
+        }
+        console.log("Calling clearMessages()");
         clearMessages();
         clearAttachedFiles();
+        a11y.announce("Chat history cleared", "assertive");
         break;
 
       case "typing":
         showTypingIndicator(message.isTyping);
+        if (message.isTyping) {
+          a11y.announce("AI is typing a response", "polite");
+        }
         break;
 
       case "fileAttached":
@@ -562,6 +780,7 @@
             name: message.fileName,
           });
           updateAttachedFilesUI();
+          a11y.announce(`File attached: ${message.fileName}`, "polite");
         }
         break;
 
@@ -569,17 +788,25 @@
         addMessage({
           id: Date.now().toString(),
           role: "assistant",
-          content: `⚠️ ${message.text}`,
+          content: `⚠️ ${message.message}`,
           timestamp: Date.now(),
         });
+        a11y.announce(`Error: ${message.message}`, "assertive");
         break;
     }
 
-    // Re-enable UI after processing
+    // Re-enable UI after processing with accessibility updates
     if (["messageAdded", "error", "clearHistory"].includes(message.type)) {
       state.isProcessing = false;
-      elements.sendButton.disabled = false;
+      elements.sendButton.disabled = handleInputChange(); // This will set the correct disabled state
       elements.attachFileBtn.disabled = false;
+      elements.sendButton.setAttribute(
+        "aria-describedby",
+        "send-button-status"
+      );
+      document.getElementById("send-button-status").textContent =
+        "Ready to send message";
+
       setTimeout(() => {
         scrollToBottom();
         if (typeof hljs !== "undefined") {
@@ -617,6 +844,56 @@
       });
     });
   }
+
+  function handleInputChange() {
+    console.log("handleInputChange called");
+    if (!elements.messageInput || !elements.sendButton) {
+      console.log(
+        "Elements not available:",
+        !!elements.messageInput,
+        !!elements.sendButton
+      );
+      return false;
+    }
+
+    const hasContent = elements.messageInput.value.trim().length > 0;
+    const shouldDisable = !hasContent || state.isProcessing;
+
+    console.log(
+      "Input change - hasContent:",
+      hasContent,
+      "isProcessing:",
+      state.isProcessing,
+      "shouldDisable:",
+      shouldDisable
+    );
+
+    elements.sendButton.disabled = shouldDisable;
+    elements.sendButton.setAttribute("aria-describedby", "send-button-status");
+    document.getElementById("send-button-status").textContent = shouldDisable
+      ? state.isProcessing
+        ? "Sending message..."
+        : "Enter a message to send"
+      : "Ready to send message";
+
+    return shouldDisable;
+  }
+
+  function handleKeydown(event) {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      if (!elements.sendButton.disabled) {
+        sendMessage();
+      }
+    }
+  }
+
+  function autoResizeTextarea() {
+    if (!this) return;
+    this.style.height = "auto";
+    this.style.height = Math.min(this.scrollHeight, 200) + "px";
+  }
+
   // Initialize
   init();
 })();

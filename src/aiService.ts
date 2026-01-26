@@ -84,6 +84,7 @@ export class AIService {
     // Detailed logging for outgoing API request
     const logTime = new Date().toISOString();
     const logMsgId = messages[messages.length - 1]?.content?.slice(0, 32) || "";
+    console.log("streamOptions provided:", !!streamOptions);
     console.log(
       `[Qwen3 API] [${logTime}] Sending API request. Stream: ${!!streamOptions}, Model: ${
         this.model
@@ -235,6 +236,9 @@ export class AIService {
   ): Promise<string> {
     return new Promise(async (resolve, reject) => {
       let fullResponse = "";
+      let buffer = ""; // Buffer to accumulate partial data
+      let expectedSequence = 0; // Track expected sequence number
+      const pendingTokens = new Map<number, string>(); // Store out-of-order tokens
 
       try {
         const logTime = new Date().toISOString();
@@ -259,14 +263,66 @@ export class AIService {
         );
 
         response.data.on("data", (chunk: Buffer) => {
-          const lines = chunk
-            .toString()
-            .split("\n")
-            .filter((line) => line.trim() !== "");
+          // Accumulate chunk data in buffer
+          buffer += chunk.toString();
+
+          // Process complete lines from buffer
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || ""; // Keep incomplete line in buffer
 
           for (const line of lines) {
-            if (line.startsWith("data: ")) {
-              const data = line.slice(6).trim();
+            const trimmedLine = line.trim();
+            if (!trimmedLine || !trimmedLine.startsWith("data: ")) {
+              continue;
+            }
+
+            const data = trimmedLine.slice(6).trim();
+
+            if (data === "[DONE]" || data === "") {
+              continue;
+            }
+
+            try {
+              const parsed = JSON.parse(data);
+              const content = parsed.choices?.[0]?.delta?.content;
+
+              if (content !== undefined && content !== null) {
+                const contentStr =
+                  typeof content === "string" ? content : String(content);
+
+                // Process token with sequence ordering
+                this.processTokenInOrder(
+                  contentStr,
+                  expectedSequence,
+                  pendingTokens,
+                  (token) => {
+                    fullResponse += token;
+                    streamOptions.onToken?.(token);
+                  }
+                );
+              }
+            } catch (e) {
+              console.error("Error parsing stream data:", e);
+              console.error(
+                "Raw data that failed to parse:",
+                data.substring(0, 200) + (data.length > 200 ? "..." : "")
+              );
+              // Continue processing other chunks
+            }
+          }
+        });
+
+        response.data.on("end", () => {
+          // Process any remaining data in buffer
+          if (buffer.trim()) {
+            const lines = buffer.split("\n");
+            for (const line of lines) {
+              const trimmedLine = line.trim();
+              if (!trimmedLine || !trimmedLine.startsWith("data: ")) {
+                continue;
+              }
+
+              const data = trimmedLine.slice(6).trim();
 
               if (data === "[DONE]" || data === "") {
                 continue;
@@ -276,18 +332,37 @@ export class AIService {
                 const parsed = JSON.parse(data);
                 const content = parsed.choices?.[0]?.delta?.content;
 
-                if (content) {
-                  fullResponse += content;
-                  streamOptions.onToken?.(content);
+                if (content !== undefined && content !== null) {
+                  const contentStr =
+                    typeof content === "string" ? content : String(content);
+
+                  // Process remaining tokens
+                  this.processTokenInOrder(
+                    contentStr,
+                    expectedSequence,
+                    pendingTokens,
+                    (token) => {
+                      fullResponse += token;
+                      streamOptions.onToken?.(token);
+                    }
+                  );
                 }
               } catch (e) {
-                console.error("Error parsing stream data:", e, data);
+                console.error("Error parsing remaining buffer data:", e);
+                console.error("Raw buffer data:", data.substring(0, 200));
               }
             }
           }
-        });
 
-        response.data.on("end", () => {
+          // Process any remaining pending tokens in order
+          while (pendingTokens.has(expectedSequence)) {
+            const token = pendingTokens.get(expectedSequence)!;
+            fullResponse += token;
+            streamOptions.onToken?.(token);
+            pendingTokens.delete(expectedSequence);
+            expectedSequence++;
+          }
+
           if (fullResponse) {
             streamOptions.onComplete?.(fullResponse);
             resolve(fullResponse);
@@ -319,6 +394,18 @@ export class AIService {
     }
 
     throw new Error("Invalid response format from API");
+  }
+
+  private processTokenInOrder(
+    token: string,
+    expectedSequence: number,
+    pendingTokens: Map<number, string>,
+    onProcess: (token: string) => void
+  ): number {
+    // For now, we'll assume tokens arrive in order since OpenRouter API should provide them sequentially
+    // But we keep the structure for future enhancements if needed
+    onProcess(token);
+    return expectedSequence + 1;
   }
 
   private handleError(error: unknown): string {

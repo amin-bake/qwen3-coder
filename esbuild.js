@@ -17,8 +17,8 @@ function copyWebviewFiles() {
     fs.mkdirSync(destDir, { recursive: true });
   }
 
-  // Copy all files from src/webview to dist/webview
-  const files = ["index.html", "styles.css", "script.js"];
+  // Copy individual files
+  const files = ["index.html", "styles.css"];
   files.forEach((file) => {
     const srcPath = path.join(srcDir, file);
     const destPath = path.join(destDir, file);
@@ -29,6 +29,38 @@ function copyWebviewFiles() {
       console.warn(`Warning: ${file} not found in src/webview/`);
     }
   });
+
+  // Copy main.js
+  const mainJsSrc = path.join(srcDir, "main.js");
+  const mainJsDest = path.join(destDir, "main.js");
+  if (fs.existsSync(mainJsSrc)) {
+    fs.copyFileSync(mainJsSrc, mainJsDest);
+    console.log(`Copied main.js to dist/webview/`);
+  }
+
+  // Copy components directory
+  const componentsSrcDir = path.join(srcDir, "components");
+  const componentsDestDir = path.join(destDir, "components");
+
+  if (fs.existsSync(componentsSrcDir)) {
+    // Create components directory in dist
+    if (!fs.existsSync(componentsDestDir)) {
+      fs.mkdirSync(componentsDestDir, { recursive: true });
+    }
+
+    // Copy all component files
+    const componentFiles = fs.readdirSync(componentsSrcDir);
+    componentFiles.forEach((file) => {
+      const srcPath = path.join(componentsSrcDir, file);
+      const destPath = path.join(componentsDestDir, file);
+      if (fs.statSync(srcPath).isFile()) {
+        fs.copyFileSync(srcPath, destPath);
+        console.log(`Copied components/${file} to dist/webview/components/`);
+      }
+    });
+  } else {
+    console.warn(`Warning: components directory not found in src/webview/`);
+  }
 }
 
 /**
@@ -77,6 +109,7 @@ async function main() {
     ],
   });
   if (watch) {
+    copyWebviewFiles(); // Copy files initially for watch mode
     await ctx.watch();
   } else {
     await ctx.rebuild();
